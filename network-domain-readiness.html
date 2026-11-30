@@ -472,7 +472,7 @@ async function refreshApprovals(onlyPid){
   const targets = partners().filter(p => isSheet(p.approval.mode) && (!onlyPid || p.id === onlyPid));
   if (!targets.length) { toast("Uploaded files are already live. Only Google Sheet sources need a refresh."); return; }
   S.refreshing = onlyPid || "all"; render();
-  const run = S.run, ok = [], failed = [];
+  let run = S.run; const ok = [], failed = [];
   for (const p of targets) {
     try {
       const part = await readSheet(p);
@@ -483,7 +483,8 @@ async function refreshApprovals(onlyPid){
       const parts = [...new Set([...(run.parts||[]), "appr_"+p.id, "status_"+p.id])];
       const sources = Object.assign({}, run.sources, {["gsheet_"+p.id]:{ok:true, refreshedAt:part.readAt}});
       await S.db.doc(`runs/${run.id}`).update({parts, sources});
-      run.parts = parts; run.sources = sources; ok.push(p.name);
+      // Snapshot data from storage is frozen: replace the run object, never mutate it.
+      run = Object.assign({}, run, {parts, sources}); S.run = run; S._crawlIdx = null; S._dom = null; S._comp = null; ok.push(p.name);
     } catch (e) { failed.push(`${p.name}: ${e && e.code ? mcpMsg(e) : (e && e.message) || "failed"}`); }
   }
   S.refreshing = null; S._comp = null;
