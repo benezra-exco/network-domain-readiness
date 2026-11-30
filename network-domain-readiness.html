@@ -425,11 +425,7 @@ async function runPipeline(){
     for (const p of ps.filter(p => isSheet(p.approval.mode))) {
       log(`Google Sheets: ${p.name} ${p.approval.mode === "gsheet_reject" ? "reject list" : "approvals"}`);
       try {
-        const last = [p.approval.domainCol, p.approval.statusCol || p.approval.domainCol].sort((a,b)=>colIndex(b)-colIndex(a))[0];
-        const v = await call(GSHEETS, "get_values", {spreadsheetId:p.approval.sheetId, range:`'${p.approval.tab}'!A:${last}`});
-        const vals = v.values || []; const di = colIndex(p.approval.domainCol), si = colIndex(p.approval.statusCol || p.approval.domainCol); const m = {};
-        for (const r of vals.slice(1)) if (r.length > di && String(r[di]).trim()) m[norm(r[di])] = (r.length > si ? String(r[si]).trim() : "") || (p.approval.mode === "gsheet_reject" ? "Rejected" : "");
-        apprParts[p.id] = {map:m, rows:vals.length-1}; sources["gsheet_"+p.id] = {ok:true};
+        apprParts[p.id] = await readSheet(p); sources["gsheet_"+p.id] = {ok:true};
       } catch (e) { sources["gsheet_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
     }
     const id = new Date().toISOString().slice(0,16).replace(/[-:]/g,"") + "-manual-" + Math.random().toString(36).slice(2,6);
@@ -461,7 +457,60 @@ async function runPipeline(){
   } finally { S.running = false; render(); }
 }
 
+/* ============================ approvals-only refresh ============================ */
+async function readSheet(p){
+  const a = p.approval;
+  const last = [a.domainCol, a.statusCol || a.domainCol].sort((x,y)=>colIndex(y)-colIndex(x))[0];
+  const v = await call(GSHEETS, "get_values", {spreadsheetId:a.sheetId, range:`'${a.tab}'!A:${last}`});
+  const vals = (v && v.values) || []; const di = colIndex(a.domainCol), si = colIndex(a.statusCol || a.domainCol); const m = {};
+  for (const r of vals.slice(1)) if (r.length > di && String(r[di]).trim()) m[norm(r[di])] = (r.length > si ? String(r[si]).trim() : "") || (a.mode === "gsheet_reject" ? "Rejected" : "");
+  return {map:m, rows:vals.length-1, readAt:new Date().toISOString()};
+}
+/* Re-reads the approval sheet(s) into the latest run, recomputes that partner's status, and leaves OVP/CrawlEX data untouched. */
+async function refreshApprovals(onlyPid){
+  if (!S.mcp || !S.db || !S.run || S.refreshing) return;
+  const targets = partners().filter(p => isSheet(p.approval.mode) && (!onlyPid || p.id === onlyPid));
+  if (!targets.length) { toast("Uploaded files are already live. Only Google Sheet sources need a refresh."); return; }
+  S.refreshing = onlyPid || "all"; render();
+  const run = S.run, ok = [], failed = [];
+  for (const p of targets) {
+    try {
+      const part = await readSheet(p);
+      await S.db.doc(`runs/${run.id}/parts/appr_${p.id}`).set(part);
+      S.parts["appr_"+p.id] = part; S._comp = null;
+      const st = {}; for (const r of computed()[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}`;
+      await S.db.doc(`runs/${run.id}/parts/status_${p.id}`).set({status:st});
+      const parts = [...new Set([...(run.parts||[]), "appr_"+p.id, "status_"+p.id])];
+      const sources = Object.assign({}, run.sources, {["gsheet_"+p.id]:{ok:true, refreshedAt:part.readAt}});
+      await S.db.doc(`runs/${run.id}`).update({parts, sources});
+      run.parts = parts; run.sources = sources; ok.push(p.name);
+    } catch (e) { failed.push(`${p.name}: ${e && e.code ? mcpMsg(e) : (e && e.message) || "failed"}`); }
+  }
+  S.refreshing = null; S._comp = null;
+  if (failed.length) toast("Couldn't refresh " + failed.join("; "), "error");
+  else toast(`Approvals refreshed: ${ok.join(", ")}`);
+}
+
 /* ============================ export ============================ */
+async function exportRows(p, rows, label){
+  if (!S.downloads || typeof XLSX === "undefined") return;
+  const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Impressions","Partner Revenue","Network Revenue","Flag"]];
+  for (const r of rows) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.fl ? FL[r.fl][0] : ""]);
+  const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:18},{wch:13},{wch:12},{wch:14},{wch:15},{wch:32}];
+  XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Partner",p.name],["Filters",label||"None"],["Rows",rows.length],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt]]), "Filters");
+  const safe = s => String(s).replace(/[^A-Za-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,60);
+  try { const r = await S.downloads.save({filename:`${safe(p.name)}_${safe(label||"all")}_${S.run.window.end}.xlsx`, data:new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"}))}); if (r && r.status === "saved") toast(`Exported ${int(rows.length)} domains`); }
+  catch (e) { if (e && e.code !== "cancelled" && e.code !== "declined") toast("Export didn't save (" + (e.code||"error") + "). Try again.", "error"); }
+}
+function filterLabel(pid){
+  const parts = [];
+  if (S.accounts.length) parts.push(S.accounts.join(" + "));
+  for (const f of (S.filters[pid] || [])) if (f.value && f.value.length) parts.push(((f.operator||"").startsWith("None") ? "not " : "") + f.value.join(" or "));
+  if (S.search[pid]) parts.push(`"${S.search[pid]}"`);
+  return parts.join(", ");
+}
 async function exportXlsx(){
   if (!S.run || typeof XLSX === "undefined" || !S.downloads) return;
   const comp = computed(); const wb = XLSX.utils.book_new();
@@ -526,7 +575,8 @@ function App(){
     h("main", {className:"ndr-main"},
     h("div", {className:"ndr-mobile-nav"}, h(E.Select, {label:"View", options:navFlat.map(n => n.label), value:(navFlat.find(n => n.id === active) || navFlat[0]).label, onChange:l => { const n = navFlat.find(x => x.label === l); if (n) go(n.id); }})),
     h(E.PageHeader, {title, subtitle:sub, actions:[
-      h(E.Button, {key:"x", variant:"secondary", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}, "Export .xlsx"),
+      h(E.Button, {key:"x", variant:"secondary", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}, "Export all"),
+      h(E.Button, {key:"ra", variant:"secondary", loading:S.refreshing === "all", disabled:!!S.refreshing || S.running || !S.mcp || !S.run || S.canWrite === false, title:"Re-read the Google Sheet approval sources only (TripleLift reject list, Index approvals). OVP and CrawlEX data stay as they are.", onClick:()=>refreshApprovals()}, "Refresh approvals"),
       h(E.Button, {key:"r", variant:"primary", loading:S.running, disabled:S.running || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : "Run now")
     ]}),
     S.run ? SourceBadges() : null,
@@ -550,7 +600,7 @@ function SourceBadges(){
   out.push(badge("crawl", s.crawlex && s.crawlex.ok ? "success" : "error", "CrawlEX", s.crawlex && s.crawlex.ok ? `Line statuses read ${fmtDate(r.createdAt)}` : ((s.crawlex && s.crawlex.msg) || "Not read")));
   for (const p of partners()) {
     const a = p.approval;
-    if (isSheet(a.mode)) { const v = s["gsheet_"+p.id]; out.push(badge("g"+p.id, v && v.ok ? "success" : "error", p.name + " sheet", v ? (v.ok ? `Read with run ${fmtDate(r.createdAt)}` : v.msg) : "Not read yet. Run now to read it.")); }
+    if (isSheet(a.mode)) { const v = s["gsheet_"+p.id]; out.push(badge("g"+p.id, v && v.ok ? "success" : "error", p.name + " sheet", v ? (v.ok ? (v.refreshedAt ? `Refreshed ${fmtDate(v.refreshedAt)}` : `Read with run ${fmtDate(r.createdAt)}`) : v.msg) : "Not read yet. Run now to read it.")); }
     if (isUpload(a.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(badge("u"+p.id, "error", p.name + " file", "No file uploaded")); else if (m) { const age = daysAgo(m.uploadedAt); out.push(badge("u"+p.id, age > 14 ? "warning" : "success", p.name + " file", `${m.fileName}, ${age} days old${age > 14 ? " (stale)" : ""}`)); } }
   }
   return h(E.Stack, {direction:"row", gap:250, wrap:true}, out);
@@ -709,7 +759,8 @@ function PartnerView(p){
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.search[p.id] || "", onSearch:e => { S.search[p.id] = e && e.target ? e.target.value : String(e||""); render(); },
       defs:partnerDefs(p, c.rows), filters:filtersWithAcct,
       onChange:f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; S.filters[p.id] = f.filter(x => x.key !== "account"); render(); }},
-      h(E.Toggle, {label:"Group by account", checked:S.groupBy, onChange:v => { S.groupBy = v; render(); }})),
+      h(E.Toggle, {label:"Group by account", checked:S.groupBy, onChange:v => { S.groupBy = v; render(); }}),
+      h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!rows.length || !S.downloads, title:"Export the domains this list shows, with the filters applied", onClick:()=>exportRows(p, rows, filterLabel(p.id))}, `Export list (${int(rows.length)})`)),
     h(E.Table, {key:"t-"+p.id+(S.groupBy?"-g":""), caption:p.name + " domains", rows:tableRows, columns:cols, minWidth:1200, density:"compact", stickyHeader:true, maxHeight:"70vh",
       defaultSort: S.groupBy ? undefined : {key:"net", dir:"desc"}, manualSort:S.groupBy, pageSize:S.groupBy ? undefined : 100,
       onRowClick: r => { if (r.group) { S.accounts = [r.d.replace(/ \(\d+\)$/,"")]; S.groupBy = false; render(); } else { S.drawer = {d:r.d, pid:p.id}; render(); } },
@@ -761,10 +812,12 @@ function ApprovalsView(){
         h(E.SpecList, {rows:[
           {label:"Source", value:h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, a.tab)},
           {label:"Columns", value: mode === "gsheet" ? `${a.domainCol} domain, ${a.statusCol} status (latest row per domain wins)` : `${a.domainCol} domain (on list = Rejected)`},
-          {label:"Rows read (latest run)", value: part ? int(part.rows) : "Not read yet"},
+          {label:"Rows read", value: part ? int(part.rows) : "Not read yet"},
+          {label:"Last read", value: part ? fmtDate(part.readAt || S.run.createdAt) : "--"},
           {label:"Distinct domains", value:int(keys.length)},
           {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} in Network list)` : "--"}]}),
-        !part ? h(E.Alert, {status:"info"}, "This sheet is read on every run. Run now to read it.") : null);
+        !part ? h(E.Alert, {status:"info"}, "This sheet is read on every run. Refresh it to read it now.") : null,
+        h("div", null, h(E.Button, {variant:"secondary", size:"sm", loading:S.refreshing === p.id || S.refreshing === "all", disabled:!!S.refreshing || !S.mcp || !S.run || S.canWrite === false, title:"Re-read this sheet and update this partner's approvals. OVP and CrawlEX data stay as they are.", onClick:()=>refreshApprovals(p.id)}, "Refresh from sheet")));
     } else {
       const ap = S.approvals[p.id], meta = ap && ap._meta, map = S.maps[p.id];
       const keys = map ? Object.keys(map) : []; const match = keys.filter(k => doms.has(k)).length;
@@ -794,6 +847,7 @@ function ApprovalsView(){
     return h(E.Card, {key:p.id, title:`${p.name} · ${MODES[mode] || mode}`}, body);
   });
   return h(E.Stack, {direction:"column", gap:500},
+    h(E.Alert, {status:"info"}, "Refresh approvals (top right) re-reads the Google Sheet sources only and updates the flags; OVP and CrawlEX data are not pulled again. Uploaded files apply as soon as they're saved."),
     Txt("muted", "Match rate is the share of the source's domains that appear in the Network domain list. Uploaded files older than 14 days are marked stale."),
     h(E.Grid, {min:420, gap:500}, cards));
 }
