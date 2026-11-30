@@ -10,6 +10,16 @@ html,body{height:100%}
 body{margin:0;background:var(--surface-page-default);color:var(--text-body);font-family:"Poppins",system-ui,sans-serif}
 #app{height:100%}
 .ndr-mono{font-variant-numeric:tabular-nums}
+/* Lighter frame than the product AppShell: logo + left nav (no top bar, account switcher, user menu or Admin Tools). */
+.ndr-layout{display:flex;height:100%}
+.ndr-side{display:flex;flex-direction:column;flex:none;background:var(--navigation-surface);border-right:var(--border-width-s) solid var(--navigation-border)}
+.ndr-side .ex-sb{flex:1;border-right:none}
+.ndr-side .ex-sb-foot{display:none}
+.ndr-logo{padding:var(--space-500) var(--space-600) var(--space-300);display:flex;align-items:center;gap:var(--space-250)}
+.ndr-main{flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
+@media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
+.ndr-mobile-nav{display:none}
+@media (max-width:760px){.ndr-mobile-nav{display:block}}
 </style>
 <div id="app"></div>
 
@@ -507,7 +517,14 @@ function App(){
   else if (v === "config") { title = "Partners & Settings"; body = ConfigView(); }
   else body = OverviewView();
   if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Approval Sources" : "Partners & Settings"; }
-  return h(E.AppShell, {active: v.startsWith("p-") || ["overview","accounts","approvals","config"].includes(v) ? v : "overview", onNavigate:(id)=>go(id), items:sidebarItems(), openAll:true, account:"EX.CO Network", user:S.meName || undefined},
+  const active = v.startsWith("p-") || ["overview","accounts","approvals","config"].includes(v) ? v : "overview";
+  const navFlat = sidebarItems().flatMap(g => g.children);
+  return h("div", {className:"ndr-layout"},
+    h("div", {className:"ndr-side"},
+      h("div", {className:"ndr-logo"}, h(E.Logo, {width:72})),
+      h(E.Sidebar, {items:sidebarItems(), adminItems:[], active, openAll:true, onNavigate:(id)=>go(id)})),
+    h("main", {className:"ndr-main"},
+    h("div", {className:"ndr-mobile-nav"}, h(E.Select, {label:"View", options:navFlat.map(n => n.label), value:(navFlat.find(n => n.id === active) || navFlat[0]).label, onChange:l => { const n = navFlat.find(x => x.label === l); if (n) go(n.id); }})),
     h(E.PageHeader, {title, subtitle:sub, actions:[
       h(E.Button, {key:"x", variant:"secondary", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}, "Export .xlsx"),
       h(E.Button, {key:"r", variant:"primary", loading:S.running, disabled:S.running || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : "Run now")
@@ -517,7 +534,7 @@ function App(){
     body,
     S.drawer ? DomainDrawer() : null,
     S.toast ? h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}) : null
-  );
+  ));
 }
 function runLine(){
   const r = S.run;
