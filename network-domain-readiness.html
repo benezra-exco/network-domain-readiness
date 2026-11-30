@@ -1,0 +1,874 @@
+<title>Network Domain Readiness</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap">
+<link rel="stylesheet" href="exco/tokens.css">
+<link rel="stylesheet" href="exco/bundle.css">
+<style>
+/* EX.CO platform console (single light theme, per the design system). Layout: AppShell (top bar + sidebar) → PageHeader → source badges → view body. */
+:root{color-scheme:light}
+html,body{height:100%}
+body{margin:0;background:var(--surface-page-default);color:var(--text-body);font-family:"Poppins",system-ui,sans-serif}
+#app{height:100%}
+.ndr-mono{font-variant-numeric:tabular-nums}
+</style>
+<div id="app"></div>
+
+<script src="exco/react.production.min.js"></script>
+<script src="exco/react-dom.production.min.js"></script>
+<script src="exco/bundle.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+"use strict";
+const h = React.createElement, E = window.EXCO;
+const EXCO_TOOLS = "EXCO TOOLS", GSHEETS = "Google Sheets";
+
+/* ============================ config defaults ============================ */
+const DEFAULT_PARTNERS = [
+  {id:"triplelift",name:"TripleLift",demandPartner:["Triplelift"],demandType:[],ssps:["Triplelift"],approval:{mode:"gsheet_reject",sheetId:"15sU2pdmQST2ILAQTbDRpbWWk3godWYnlDrFQqTwOfEY",tab:"Rejected Domains",domainCol:"A",statusCol:"B"}},
+  {id:"nexxen",name:"Nexxen (Unruly)",demandPartner:["Unruly"],demandType:[],ssps:["Unruly"],approval:{mode:"allowlist"}},
+  {id:"pubmatic",name:"PubMatic oRTB",demandPartner:["Pubmatic"],demandType:["RTB"],ssps:["Pubmatic- oRTB"],approval:{mode:"upload"}},
+  {id:"index",name:"Index Exchange",demandPartner:["Indexexchange"],demandType:[],ssps:["Index oRTB","Index- Prebid"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
+  {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
+];
+const DEFAULT_SETTINGS = {windowDays:7, exclude:[]};
+const MODES = {
+  not_required:"Not required",
+  upload:"Uploaded file (domain + status)",
+  allowlist:"Uploaded allowlist (on list = Approved)",
+  gsheet:"Google Sheet (domain + status)",
+  gsheet_reject:"Google Sheet reject list (on list = Rejected)",
+  statuscode:"Status code report (uploaded)"
+};
+const CODE_MEANING = {"21":"URL ban","15":"URL is not whitelisted yet","16":"Setup issue","17":"Bot detection","18":"Bot detection (IP address)","54":"Ads.txt unauthorized","60":"App bundle character issue","62":"IVT detection","63":"App bundle mismatches the patterns allowed for the account"};
+
+/* label, tone (success | warning | error | info | "" neutral) */
+const ADS = {Y:["Yes","success"],YI:["Yes - invalid format","warning"],N:["No","error"],NU:["No - ads.txt unreadable","error"],NC:["No - not in CrawlEX","error"],"?":["Not checked",""]};
+const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""]};
+const CN = {L:["Live","success"],R:["Requests, no imps","warning"],N:["Not connected",""]};
+const FL = {SA:["Sending without ads.txt","error"],SP:["Sending without approval","error"],SAP:["Sending without ads.txt + approval","error"],RV:["Needs review","warning"],RNC:["Ready, not connected","warning"],RNI:["Ready, no imps","info"],"":["No flag",""]};
+const AP_OK = new Set(["A","NR","NRJ","NCD"]);
+
+/* ============================ state ============================ */
+const S = {
+  db:null, mcp:null, user:null, downloads:null, me:null, meName:"", canWrite:null,
+  runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
+  config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
+  approvals:{}, maps:{}, dists:{}, versions:{},
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false,
+  drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
+  pending:null, edit:null, acctQ:""
+};
+let rerender = () => {};
+const render = () => rerender();
+
+/* ============================ utils ============================ */
+const nf0 = new Intl.NumberFormat("en-US",{maximumFractionDigits:0});
+const nf2 = new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const money = v => "$" + nf2.format(v||0);
+const int = v => nf0.format(v||0);
+function norm(x){
+  x = String(x||"").trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//,"");
+  x = x.split("/")[0].split("?")[0].split("#")[0].split(":")[0];
+  return x.startsWith("www.") ? x.slice(4) : x;
+}
+function canon(raw){
+  const l = String(raw||"").trim().toLowerCase();
+  if (!l) return "NS";
+  if (l.startsWith("approv")) return "A";
+  if (l.startsWith("pend")) return "P";
+  if (l.startsWith("fail")) return "F";
+  if (l === "not submitted" || l === "not_submitted") return "NS";
+  return "R";
+}
+const CANON_WORD = {A:"Approved",R:"Rejected",P:"Pending",F:"Failed"};
+function decodeAppr(v){ if (v == null) return null; const i = v.indexOf("|"); return i < 0 ? {c:v, raw:""} : {c:v.slice(0,i), raw:v.slice(i+1)}; }
+function encodeAppr(raw){ const c = canon(raw); const t = String(raw).trim(); return (CANON_WORD[c] === t) ? c : c + "|" + t; }
+function colIndex(letter){ let n=0; for (const ch of String(letter||"A").trim().toUpperCase()) n = n*26 + (ch.charCodeAt(0)-64); return n-1; }
+function globRe(p){ return new RegExp("^" + p.trim().toLowerCase().replace(/[.+^${}()|[\]\\]/g,"\\$&").replace(/\*/g,".*").replace(/\?/g,".") + "$"); }
+function fmtDate(iso){ try { return new Date(iso).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); } catch { return iso; } }
+function fmtWindow(w){
+  if (!w) return "";
+  const o = {month:"short",day:"numeric",timeZone:"UTC"};
+  const a = new Date(w.start+"T00:00:00Z"), b = new Date(w.end+"T00:00:00Z");
+  return `${a.toLocaleDateString("en-US",o)} – ${b.toLocaleDateString("en-US",o)}, ${b.getUTCFullYear()} (UTC)`;
+}
+function daysAgo(iso){ return Math.floor((Date.now() - new Date(iso).getTime())/86400000); }
+function toast(title, status){ S.toast = {title, status:status||"success", t:Date.now()}; render(); const t = S.toast.t; setTimeout(()=>{ if (S.toast && S.toast.t === t) { S.toast = null; render(); } }, status === "error" ? 9000 : 5000); }
+function payloadOf(res){ let p = res && res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch {} } if (p && typeof p === "object" && p.content && !p.data && !p.values && !p.rows && !p.lines) { const c = p.content; if (typeof c === "string") { try { return JSON.parse(c); } catch {} } } return p; }
+function slug(s){ return String(s).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40) || "p"; }
+function partners(){ return (S.config && S.config.partners) || []; }
+
+/* ============================ status logic (mirrors pipeline/build_snapshot.py) ============================ */
+function crawlIndex(){
+  if (S._crawlIdx && S._crawlIdx.run === S.run) return S._crawlIdx;
+  const c = S.parts.crawl, ok = !!(c && S.run && S.run.sources && S.run.sources.crawlex && S.run.sources.crawlex.ok);
+  const idx = {run:S.run, ok, crawled:new Set(c?c.crawled:[]), error:c?c.error||{}:{}, invalid:new Set(c?c.invalid:[]), missing:{}};
+  if (c) for (const [l,ds] of Object.entries(c.missing||{})) idx.missing[l] = new Set(ds);
+  return (S._crawlIdx = idx);
+}
+function partnerLines(p){ const L = (S.run && S.run.lines) || {}; return p.ssps.flatMap(s => L[s] || []); }
+function isSheet(mode){ return mode === "gsheet" || mode === "gsheet_reject"; }
+function isUpload(mode){ return mode === "upload" || mode === "allowlist" || mode === "statuscode"; }
+function partnerApprovalMap(p){
+  const mode = p.approval.mode;
+  if (isSheet(mode)) { const part = S.parts["appr_"+p.id]; return part ? part.map : null; }
+  if (isUpload(mode)) return S.maps[p.id] || null;
+  return null;
+}
+function computeStatus(d, p, crawl, conn, amap, lines){
+  let ads;
+  if (!crawl.ok || !lines.length) ads = "?";
+  else if (!crawl.crawled.has(d)) ads = "NC";
+  else if (crawl.error[d]) ads = "NU";
+  else if (lines.some(l => crawl.missing[l] && crawl.missing[l].has(d))) ads = "N";
+  else if (crawl.invalid.has(d)) ads = "YI";
+  else ads = "Y";
+  const mode = p.approval.mode;
+  let ap, apRaw = "";
+  const v = amap ? amap[d] : undefined;
+  if (mode === "not_required") ap = "NR";
+  else if (mode === "allowlist") ap = v ? "A" : "NA";
+  else if (mode === "gsheet_reject") { ap = v != null ? "R" : "NRJ"; if (v && v !== "Rejected") apRaw = v; }
+  else if (mode === "gsheet") { if (v == null) ap = "NS"; else { ap = canon(v); apRaw = v; } }
+  else if (mode === "statuscode") { if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
+  else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
+  const c = conn[d] || [0,0,0];
+  const rq = c[0]||0, im = c[1]||0, rev = c[2]||0;
+  const cn = im > 0 ? "L" : (rq > 0 ? "R" : "N");
+  const adsOk = ads === "Y" || ads === "YI", apOk = AP_OK.has(ap), active = rq > 0 || im > 0;
+  let fl = "";
+  if (active && adsOk && ap === "RV") fl = "RV";
+  else if (active && !(adsOk && apOk)) fl = "S" + (adsOk?"":"A") + (apOk || ap === "RV" ? "" : "P");
+  else if (adsOk && apOk && !active) fl = "RNC";
+  else if (adsOk && apOk && im === 0) fl = "RNI";
+  return {ads, ap, apRaw, cn, fl, rq, im, rev};
+}
+function domainRows(){
+  const ex = JSON.stringify(S.settings.exclude||[]);
+  if (S._dom && S._dom.run === S.run && S._dom.ex === ex) return S._dom.rows;
+  const pats = (S.settings.exclude||[]).filter(Boolean).map(globRe);
+  const rows = ((S.parts.domains && S.parts.domains.rows) || [])
+    .filter(([d]) => !pats.some(r => r.test(d)))
+    .map(([d, accts]) => ({d, accts, net: accts.reduce((s,a)=>s+a[1],0), acct: accts.map(a=>a[0]).join(" / ")}));
+  S._dom = {run:S.run, ex, rows};
+  return rows;
+}
+function computed(){
+  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify(S.settings.exclude), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
+  if (S._comp && S._comp.key === key) return S._comp.out;
+  const crawl = crawlIndex(), doms = domainRows(), out = {};
+  for (const p of partners()) {
+    const conn = (S.parts["conn_"+p.id] || {}).rows;
+    const lines = partnerLines(p), amap = partnerApprovalMap(p);
+    out[p.id] = {
+      p, lines, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
+      rows: doms.map((r, i) => Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)))
+    };
+  }
+  S._comp = {key, out};
+  return out;
+}
+function summarize(rows){
+  const s = {domains:rows.length, adsYes:0, approved:0, L:0, R:0, N:0, SA:0, SP:0, RV:0, sendAny:0, RNC:0, RNI:0, rev:0, net:0, rq:0, im:0};
+  for (const r of rows) {
+    if (r.ads==="Y"||r.ads==="YI") s.adsYes++;
+    if (AP_OK.has(r.ap)) s.approved++;
+    s[r.cn]++;
+    if (r.fl.startsWith("S")) { s.sendAny++; if (r.fl.includes("A")) s.SA++; if (r.fl.endsWith("P")) s.SP++; }
+    if (r.fl==="RV") s.RV++; if (r.fl==="RNC") s.RNC++; if (r.fl==="RNI") s.RNI++;
+    s.rev += r.rev; s.net += r.net; s.rq += r.rq; s.im += r.im;
+  }
+  return s;
+}
+function accountMatch(r){ return !S.accounts.length || r.accts.some(a => S.accounts.includes(a[0])); }
+function apTooltip(pid, r){
+  const p = partners().find(x => x.id === pid);
+  if (!p) return "";
+  if (p.approval.mode === "statuscode") {
+    const dist = (S.dists[pid] || {})[r.d];
+    const parts = [];
+    if (r.apRaw) parts.push(r.apRaw);
+    if (dist) parts.push("By requests: " + dist.split(",").map(x => { const [c,v] = x.split(":"); return `${c} ${v}%`; }).join(", "));
+    if (r.ap === "NCD") parts.push("No status code in the latest report");
+    return parts.join(" · ");
+  }
+  if (r.apRaw && r.apRaw !== AP[r.ap][0]) return r.apRaw;
+  return "";
+}
+
+/* ============================ data loading ============================ */
+async function boot(){
+  window.addEventListener("hashchange", () => { S.view = location.hash.replace(/^#/,"") || "overview"; render(); });
+  S.view = location.hash.replace(/^#/,"") || "overview";
+  const use = n => (window.claude && window.claude.use) ? window.claude.use(n).catch(()=>null) : Promise.resolve(null);
+  const [db, mcp, user, downloads] = await Promise.all(["db","mcp","user","downloads"].map(use));
+  S.db = db; S.mcp = mcp; S.user = user; S.downloads = downloads;
+  if (user) {
+    try { S.me = await user.id(); } catch {}
+    try { const me = await user.me(); S.meName = (me && me.name) || ""; } catch {}
+    try { S.canWrite = await user.can("data.write"); } catch { S.canWrite = null; }
+  }
+  if (!db) { S.loadErr = "This view can't reach the page's storage. Open the artifact on claude.ai while signed in."; render(); return; }
+  const timer = setTimeout(()=>{ if (!S.runsLoaded) { S.loadErr = "Storage hasn't answered yet. The data may still be loading."; render(); } }, 10000);
+  db.doc("config/partners").onSnapshot(s => { S.config = s.exists ? s.data() : null; S.configSeen = true; subscribeApprovals(); render(); }, e => console.warn(e));
+  db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
+  db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
+    clearTimeout(timer); S.loadErr = null; S.runsLoaded = true;
+    S.runs = snap.docs.map(d => d.data());
+    const latest = S.runs[0];
+    if (latest && (!S.run || S.run.id !== latest.id || (latest.parts||[]).length !== (S.run.parts||[]).length)) await loadRun(latest);
+    else render();
+  }, e => { clearTimeout(timer); S.loadErr = "Couldn't read runs (" + e.code + "). Reload the page to try again."; render(); });
+  render();
+}
+async function loadRun(meta){
+  const parts = {};
+  await Promise.all((meta.parts||[]).map(async name => {
+    try { const s = await S.db.doc(`runs/${meta.id}/parts/${name}`).get(); if (s.exists) parts[name] = s.data(); } catch (e) { console.warn("part", name, e); }
+  }));
+  S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
+  const prev = S.runs.find(r => r.id !== meta.id && r.createdAt < meta.createdAt);
+  S.prevMeta = prev || null; S.prevStatus = null;
+  if (prev) {
+    const st = {};
+    await Promise.all((prev.parts||[]).filter(n => n.startsWith("status_")).map(async n => {
+      try { const s = await S.db.doc(`runs/${prev.id}/parts/${n}`).get(); if (s.exists) st[n.slice(7)] = s.data().status; } catch {}
+    }));
+    S.prevStatus = st;
+  }
+  render();
+}
+const apprSubs = {};
+function subscribeApprovals(){
+  for (const p of partners()) {
+    if (!isUpload(p.approval.mode) || apprSubs[p.id]) continue;
+    apprSubs[p.id] = S.db.doc(`approvals/${p.id}`).onSnapshot(async s => {
+      const a = s.exists ? Object.assign({}, s.data()) : null;
+      if (a && a.activeVersion) {
+        try { const m = await S.db.doc(`approvals/${p.id}/maps/${a.activeVersion}`).get(); S.maps[p.id] = m.exists ? m.data().map : null; S.dists[p.id] = m.exists ? (m.data().dist || null) : null; } catch { S.maps[p.id] = null; }
+        try { const v = await S.db.doc(`approvals/${p.id}/versions/${a.activeVersion}`).get(); a._meta = v.exists ? v.data() : null; } catch {}
+      } else { delete S.maps[p.id]; delete S.dists[p.id]; }
+      S.approvals[p.id] = a; S._comp = null; render();
+    }, e => console.warn(e));
+  }
+}
+async function loadVersions(pid){
+  try { const q = await S.db.collection(`approvals/${pid}/versions`).orderBy("uploadedAt","desc").limit(25).get(); S.versions[pid] = q.docs.map(d => Object.assign({id:d.id}, d.data())); }
+  catch { S.versions[pid] = []; }
+  const ids = [...new Set(S.versions[pid].map(v => v.uploadedBy).filter(i => i && !(i in S.names)))];
+  if (ids.length && S.user && S.user.profiles) { try { const ps = await S.user.profiles(ids); for (const i of ids) S.names[i] = (ps[i] && ps[i].name) || "Someone"; } catch {} }
+  render();
+}
+function nameOf(v){ return v.uploadedByLabel || S.names[v.uploadedBy] || "Someone"; }
+function go(view){ if (location.hash !== "#"+view) location.hash = view; else render(); }
+
+/* ============================ writes ============================ */
+function writeErr(e){ const c = e && e.code; toast(c === "invalid_argument" ? "You don't have permission to change this page's data. Ask the owner for Contributor access." : c === "quota_exceeded" ? "Storage is full. Ask the owner to prune old runs." : "Couldn't save (" + (c||"error") + "). Try again.", "error"); }
+async function writeConfig(list){ try { await S.db.doc("config/partners").set({partners:list, updatedAt:new Date().toISOString(), updatedBy:S.me||null}); S.edit = null; toast("Partners saved"); } catch (e) { writeErr(e); } }
+async function savePartners(){
+  const list = S.edit.map(p => ({...p, id: p.id.startsWith("new-") ? slug(p.name) + "-" + p.id.slice(4) : p.id}));
+  const bad = list.find(p => !p.name || !p.demandPartner.length || !p.ssps.length);
+  if (bad) { toast(`Give “${bad.name||"Unnamed"}” a name, an OVP demandPartner and at least one CrawlEX SSP.`, "error"); return; }
+  await writeConfig(list);
+}
+async function saveSettings(days, exclude){
+  try { await S.db.doc("config/settings").set({windowDays:Math.max(1, Math.min(31, +days || 7)), exclude, updatedAt:new Date().toISOString()}); toast("Run settings saved"); } catch (e) { writeErr(e); }
+}
+async function handleFile(pid, file){
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, {type:"array"});
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:""});
+    const headers = (aoa[0]||[]).map(String); const rows = aoa.slice(1).filter(r => r.some(c => String(c).trim()));
+    const guess = (re, fb) => { const i = headers.findIndex(h => re.test(h)); return i < 0 ? fb : i; };
+    S.pending = {pid, fileName:file.name, headers, rows, domainIdx: guess(/domain|bundle|site|url/i, 0), statusIdx: guess(/status|approv|decision/i, Math.min(1, headers.length-1)), reqIdx: guess(/request/i, Math.min(2, headers.length-1))};
+    render();
+  } catch (e) { toast("Couldn't read that file. Upload a CSV or XLSX with a header row.", "error"); }
+}
+function buildStatusCodeMap(pd, p){
+  const appr = new Set((p.approval.approvedCodes||[]).map(String)), rej = new Set((p.approval.rejectedCodes||[]).map(String));
+  const by = {};
+  for (const r of pd.rows) {
+    const d = norm(r[pd.domainIdx]); const c = String(r[pd.statusIdx]).trim(); const v = +String(r[pd.reqIdx]).replace(/,/g,"") || 0;
+    if (!d || !c || c === "-NA-" || c === "NA" || c === "-") continue;
+    (by[d] ||= {})[c] = (by[d][c]||0) + v;
+  }
+  const map = {}, dist = {};
+  for (const [d, cs] of Object.entries(by)) {
+    const tot = Object.values(cs).reduce((a,b)=>a+b,0) || 1;
+    const sorted = Object.entries(cs).sort((a,b)=>b[1]-a[1]);
+    const top = sorted[0][0]; const g = appr.has(top) ? "A" : rej.has(top) ? "R" : "RV";
+    map[d] = `${g}|Code ${top}${CODE_MEANING[top] ? " (" + CODE_MEANING[top] + ")" : ""}, ${Math.round(100*sorted[0][1]/tot)}% of requests`;
+    dist[d] = sorted.slice(0,4).map(([c,v]) => `${c}:${Math.round(100*v/tot)}`).join(",");
+  }
+  return {map, dist};
+}
+async function saveUpload(){
+  const pd = S.pending; const p = partners().find(x => x.id === pd.pid); const mode = p.approval.mode;
+  let map = {}, dist = null;
+  if (mode === "statuscode") ({map, dist} = buildStatusCodeMap(pd, p));
+  else for (const r of pd.rows) { const d = norm(r[pd.domainIdx]); if (!d) continue; map[d] = mode === "allowlist" ? "A" : encodeAppr(r[pd.statusIdx]); }
+  const counts = {}; for (const v of Object.values(map)) { const c = v.split("|")[0]; counts[c] = (counts[c]||0)+1; }
+  let note = "";
+  if (JSON.stringify({map, dist}).length > 230000) {
+    const doms = new Set(domainRows().map(r=>r.d));
+    map = Object.fromEntries(Object.entries(map).filter(([d]) => doms.has(d)));
+    if (dist) dist = Object.fromEntries(Object.entries(dist).filter(([d]) => doms.has(d)));
+    note = "Trimmed to Network domains to fit storage";
+  }
+  const vid = new Date().toISOString().replace(/[:.]/g,"-") + "-" + Math.random().toString(36).slice(2,6);
+  const meta = {partnerId:pd.pid, fileName:pd.fileName, uploadedBy:S.me||null, uploadedAt:new Date().toISOString(), rowCount:pd.rows.length, storedCount:Object.keys(map).length, domainCol:pd.headers[pd.domainIdx]||"", statusCol:mode==="allowlist"?null:(pd.headers[pd.statusIdx]||""), counts, note};
+  try {
+    await S.db.doc(`approvals/${pd.pid}/maps/${vid}`).set(dist ? {map, dist} : {map});
+    await S.db.doc(`approvals/${pd.pid}/versions/${vid}`).set(meta);
+    await S.db.doc(`approvals/${pd.pid}`).set({activeVersion:vid, updatedAt:meta.uploadedAt});
+    S.pending = null; toast(`${pd.fileName} is now the active ${p.name} file`); loadVersions(pd.pid);
+  } catch (e) { writeErr(e); }
+}
+async function restoreVersion(pid, vid){
+  try { await S.db.doc(`approvals/${pid}`).set({activeVersion:vid, updatedAt:new Date().toISOString()}); toast("Version restored"); loadVersions(pid); } catch (e) { writeErr(e); }
+}
+
+/* ============================ pipeline (Run now) ============================ */
+function log(msg){ S.progress.push(msg); render(); }
+async function resolveTools(){
+  const want = {report:/get_report$/, kits:/(^|[._])kits$/, lines:/line_statuses$/};
+  const out = {};
+  try {
+    const lt = await S.mcp.listTools(EXCO_TOOLS);
+    const names = ((lt.servers||[])[0] || {tools:[]}).tools.map(t => t.name);
+    for (const [k, re] of Object.entries(want)) out[k] = names.find(n => re.test(n));
+  } catch {}
+  out.report ||= "reports-builder___get_report"; out.kits ||= "crawlex___kits"; out.lines ||= "crawlex___line_statuses";
+  return out;
+}
+function windowDates(days){
+  const end = new Date(); end.setUTCHours(0,0,0,0); end.setUTCDate(end.getUTCDate() - 1);
+  const start = new Date(end); start.setUTCDate(start.getUTCDate() - (days - 1));
+  const f = d => d.toISOString().slice(0,10);
+  return {start:f(start), end:f(end)};
+}
+function mcpMsg(e){ const c = e && e.code; return c === "needs_reauth" ? "Reconnect the connector in claude.ai Settings → Connectors" : c === "server_not_connected" ? "Add the connector in claude.ai Settings → Connectors" : c === "not_in_manifest" ? "This connector isn't allowed for the page. Allow it from the artifact's Permissions menu." : (e && e.message ? String(e.message).slice(0,160) : (c||"failed")); }
+async function call(server, tool, input){
+  try { return payloadOf(await S.mcp.callTool(server, tool, input, {cache:false})); }
+  catch (e) { if (e && e.retryable) { await new Promise(r => setTimeout(r, (e.retryAfterMs || 1500) + Math.random()*800)); return payloadOf(await S.mcp.callTool(server, tool, input, {cache:false})); } throw e; }
+}
+async function runPipeline(){
+  if (S.running || !S.mcp || !S.db) return;
+  S.running = true; S.progress = []; render();
+  const ps = partners(), sources = {};
+  const w = windowDates(+S.settings.windowDays || 7);
+  const filt = extra => Object.assign({startDate:w.start+" 00:00:00", endDate:w.end+" 23:59:59", timezone:"UTC", adSourceOwner:["Network"]}, extra);
+  try {
+    const T = await resolveTools();
+    log(`Window ${w.start} to ${w.end} UTC`);
+    log("OVP: Network domains by account");
+    const dom = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected","accountName"], metrics:["revenue"], filters:filt({})}});
+    const acc = new Map();
+    for (const r of (dom.data||[])) { const d = norm(r.domainDetected); if (!d || d === "-") continue; if (!acc.has(d)) acc.set(d, new Map()); const m = acc.get(d); const a = (r.accountName||"-").trim()||"-"; m.set(a, (m.get(a)||0) + (r.revenue||0)); }
+    const rows = [...acc.entries()].map(([d,m]) => { let a = [...m.entries()].sort((x,y)=>y[1]-x[1]); if (a.length > 1) { const f = a.filter(x=>x[0]!=="-"); if (f.length) a = f; } return [d, a.map(([k,v])=>[k, Math.round(v*1e4)/1e4])]; });
+    rows.sort((x,y) => y[1].reduce((s,a)=>s+a[1],0) - x[1].reduce((s,a)=>s+a[1],0));
+    const domset = new Set(rows.map(r=>r[0]));
+    const netRev = Math.round(rows.reduce((s,r)=>s+r[1].reduce((t,a)=>t+a[1],0),0)*100)/100;
+    log(`  ${int(rows.length)} domains, ${money(netRev)}`);
+    const conn = {};
+    for (const p of ps) {
+      log(`OVP: ${p.name} connection`);
+      try {
+        const extra = {demandPartner:p.demandPartner}; if (p.demandType && p.demandType.length) extra.demandType = p.demandType;
+        const rep = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected"], metrics:["adRequest","impressions","revenue"], filters:filt(extra)}});
+        const c = {};
+        for (const r of (rep.data||[])) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; }
+        for (const v of Object.values(c)) v[2] = Math.round(v[2]*1e4)/1e4;
+        conn[p.id] = c; sources["ovp_"+p.id] = {ok:true};
+      } catch (e) { sources["ovp_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
+    }
+    const linesBySsp = {}; let sspNames = [], crawlPart = null;
+    try {
+      log("CrawlEX: All Kits");
+      const k = await call(EXCO_TOOLS, T.kits, {kit:"All Kits"});
+      for (const x of (k.lines||[])) (linesBySsp[x.ssp] ||= []).push(x.line);
+      sspNames = Object.keys(linesBySsp).sort();
+      const allLines = [...new Set(ps.flatMap(p => p.ssps.flatMap(s => linesBySsp[s]||[])))].slice(0,50);
+      const missing = {};
+      let off = 0, page = 0;
+      do {
+        log(`CrawlEX: missing lines, page ${++page}`);
+        const r = await call(EXCO_TOOLS, T.lines, {lines:allLines, status:"missing", limit:700, offset:off});
+        for (const x of (r.rows||[])) { const d = norm(x.domain); if (domset.has(d)) (missing[x.line] ||= new Set()).add(d); }
+        off = r.next_offset;
+      } while (off != null && page < 20);
+      const crawled = new Set(), error = {}, invalid = new Set();
+      off = 0; page = 0;
+      do {
+        log(`CrawlEX: crawl coverage, page ${++page}`);
+        const r = await call(EXCO_TOOLS, T.lines, {lines:[allLines[0]], status:"any", limit:700, offset:off});
+        for (const x of (r.rows||[])) { const d = norm(x.domain); if (!domset.has(d)) continue; crawled.add(d); if (x.status.startsWith("Error")) error[d] = x.status.slice(7, 147); else if (x.status.includes("Invalid")) invalid.add(d); }
+        off = r.next_offset;
+      } while (off != null && page < 20);
+      crawlPart = {crawled:[...crawled].sort(), error, invalid:[...invalid].sort(), missing:Object.fromEntries(Object.entries(missing).map(([l,s])=>[l,[...s].sort()]))};
+      sources.crawlex = {ok:true};
+    } catch (e) { sources.crawlex = {ok:false, msg:mcpMsg(e)}; log(`  CrawlEX failed: ${mcpMsg(e)}`); }
+    const apprParts = {};
+    for (const p of ps.filter(p => isSheet(p.approval.mode))) {
+      log(`Google Sheets: ${p.name} ${p.approval.mode === "gsheet_reject" ? "reject list" : "approvals"}`);
+      try {
+        const last = [p.approval.domainCol, p.approval.statusCol || p.approval.domainCol].sort((a,b)=>colIndex(b)-colIndex(a))[0];
+        const v = await call(GSHEETS, "get_values", {spreadsheetId:p.approval.sheetId, range:`'${p.approval.tab}'!A:${last}`});
+        const vals = v.values || []; const di = colIndex(p.approval.domainCol), si = colIndex(p.approval.statusCol || p.approval.domainCol); const m = {};
+        for (const r of vals.slice(1)) if (r.length > di && String(r[di]).trim()) m[norm(r[di])] = (r.length > si ? String(r[si]).trim() : "") || (p.approval.mode === "gsheet_reject" ? "Rejected" : "");
+        apprParts[p.id] = {map:m, rows:vals.length-1}; sources["gsheet_"+p.id] = {ok:true};
+      } catch (e) { sources["gsheet_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
+    }
+    const id = new Date().toISOString().slice(0,16).replace(/[-:]/g,"") + "-manual-" + Math.random().toString(36).slice(2,6);
+    const meta = {id, createdAt:new Date().toISOString(), trigger:"manual", window:w, sources, partners:ps, sspNames,
+      lines:Object.fromEntries(ps.flatMap(p=>p.ssps).map(s=>[s, linesBySsp[s]||[]])), networkRevenue:netRev, domainCount:rows.length, summary:{}, parts:[], by:S.me||null};
+    const parts = {domains:{rows}};
+    if (crawlPart) parts.crawl = crawlPart;
+    for (const [pid,c] of Object.entries(conn)) parts["conn_"+pid] = {rows:c};
+    for (const [pid,a] of Object.entries(apprParts)) parts["appr_"+pid] = a;
+    const saved = {run:S.run, parts:S.parts}; S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
+    const comp = computed();
+    for (const p of ps) {
+      const st = {}; for (const r of comp[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}`;
+      parts["status_"+p.id] = {status:st};
+      const s = summarize(comp[p.id].rows);
+      const sendAdsRev = comp[p.id].rows.filter(r => r.fl === "SA" || r.fl === "SAP").reduce((a,r)=>a+r.rev,0);
+      meta.summary[p.id] = {domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_R:s.R, cn_N:s.N, sendAny:s.sendAny, RNC:s.RNC, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100};
+    }
+    S.run = saved.run; S.parts = saved.parts; S._crawlIdx = null; S._dom = null; S._comp = null;
+    meta.parts = Object.keys(parts);
+    log("Saving the run");
+    for (const [name, body] of Object.entries(parts)) await S.db.doc(`runs/${id}/parts/${name}`).set(body);
+    await S.db.doc(`runs/${id}`).set(meta);
+    log("Done");
+    toast("Run saved");
+  } catch (e) {
+    log("Run failed: " + (e && e.code ? mcpMsg(e) : (e && e.message) || e));
+    toast("Run failed. Nothing was saved.", "error");
+  } finally { S.running = false; render(); }
+}
+
+/* ============================ export ============================ */
+async function exportXlsx(){
+  if (!S.run || typeof XLSX === "undefined" || !S.downloads) return;
+  const comp = computed(); const wb = XLSX.utils.book_new();
+  const sum = [["Partner","Domains","Ads = Yes","Approved / OK","Live","Requests, no imps","Not connected","Sending without ads.txt or approval","Needs review","Ready, not connected","Partner Revenue"]];
+  for (const p of partners()) { const s = summarize(comp[p.id].rows.filter(accountMatch)); sum.push([p.name, s.domains, s.adsYes, s.approved, s.L, s.R, s.N, s.sendAny, s.RV, s.RNC, Math.round(s.rev*100)/100]); }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sum), "Summary");
+  for (const p of partners()) {
+    const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Impressions","Partner Revenue","Network Revenue","Flag"]];
+    for (const r of comp[p.id].rows.filter(accountMatch)) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.fl ? FL[r.fl][0] : ""]);
+    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:18},{wch:13},{wch:12},{wch:14},{wch:15},{wch:32}];
+    XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
+  }
+  const src = [["Item","Value"],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt + " (" + S.run.trigger + ")"],["Account filter",S.accounts.join(", ")||"All"],["Report","OVP demand, Ad Source Owner = Network, domainDetected"]];
+  for (const p of partners()) { src.push([p.name+" report", "demandPartner = " + p.demandPartner.join(", ") + (p.demandType&&p.demandType.length ? "; demandType = " + p.demandType.join(", ") : "")]); src.push([p.name+" lines", comp[p.id].lines.join(" | ")]); src.push([p.name+" approval", sourceText(p)]); }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(src), "Data Sources");
+  const data = XLSX.write(wb, {bookType:"xlsx", type:"array"});
+  try { const r = await S.downloads.save({filename:`Network_Domains_AdsTxt_Approvals_${S.run.window.end}.xlsx`, data:new Uint8Array(data)}); if (r && r.status === "saved") toast("Exported"); }
+  catch (e) { if (e && e.code !== "cancelled" && e.code !== "declined") toast("Export didn't save (" + (e.code||"error") + "). Try again.", "error"); }
+}
+function sourceText(p){
+  const a = p.approval;
+  if (a.mode === "not_required") return "Not required";
+  if (isSheet(a.mode)) return `Google Sheet "${a.tab}" (https://docs.google.com/spreadsheets/d/${a.sheetId}), column ${a.domainCol}${a.mode === "gsheet" ? ", status column " + a.statusCol : ", on list = Rejected"}`;
+  const m = S.approvals[p.id] && S.approvals[p.id]._meta;
+  return m ? `${m.fileName}, uploaded ${fmtDate(m.uploadedAt)}` : "No file uploaded";
+}
+
+/* ============================ UI ============================ */
+const Txt = (variant, children, style) => h(E.Text, {variant, style}, children);
+function status(map, code, tip){
+  const m = map[code]; if (!m || (!m[0] && code === "")) return h("span", {className:"ndr-mono"}, "--");
+  const el = h(E.StatusText, {status: m[1] || undefined}, m[0]);
+  return tip ? h(E.Tooltip, {text: tip}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, el)) : el;
+}
+function sidebarItems(){
+  return [
+    {label:"Domain readiness", icon:"dashboard", children:[{id:"overview", label:"Overview"}, ...partners().map(p => ({id:"p-"+p.id, label:p.name})), {id:"accounts", label:"Accounts"}]},
+    {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Approval sources"}, {id:"config", label:"Partners & settings"}]}
+  ];
+}
+function App(){
+  const [, force] = React.useReducer(x => x + 1, 0);
+  rerender = force;
+  const v = S.view;
+  let body, title = "Network Domain Readiness", sub = runLine();
+  if (S.loadErr && !S.run) body = h(E.EmptyState, {icon:"error", title:"No data yet"}, S.loadErr);
+  else if (!S.runsLoaded || (!S.configSeen && S.db)) body = h(E.Stack, {direction:"row", gap:300, align:"center"}, h(E.Loader, {size:24, label:"Loading"}), Txt("muted", "Loading the latest run"));
+  else if (!S.config) body = noConfig();
+  else if (!S.run) body = noRun();
+  else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
+  else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
+  else if (v === "approvals") { title = "Approval Sources"; body = ApprovalsView(); }
+  else if (v === "config") { title = "Partners & Settings"; body = ConfigView(); }
+  else body = OverviewView();
+  if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Approval Sources" : "Partners & Settings"; }
+  return h(E.AppShell, {active: v.startsWith("p-") || ["overview","accounts","approvals","config"].includes(v) ? v : "overview", onNavigate:(id)=>go(id), items:sidebarItems(), openAll:true, account:"EX.CO Network", user:S.meName || undefined},
+    h(E.PageHeader, {title, subtitle:sub, actions:[
+      h(E.Button, {key:"x", variant:"secondary", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}, "Export .xlsx"),
+      h(E.Button, {key:"r", variant:"primary", loading:S.running, disabled:S.running || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : "Run now")
+    ]}),
+    S.run ? SourceBadges() : null,
+    S.progress.length ? ProgressCard() : null,
+    body,
+    S.drawer ? DomainDrawer() : null,
+    S.toast ? h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}) : null
+  );
+}
+function runLine(){
+  const r = S.run;
+  if (!r) return S.runsLoaded ? "No runs yet" : "Loading the latest run";
+  const trig = r.trigger === "schedule" ? "scheduled" : r.trigger === "seed" ? "initial import" : "Run now";
+  return `Window ${fmtWindow(r.window)} · Run ${fmtDate(r.createdAt)} (${trig}) · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue`;
+}
+function SourceBadges(){
+  const r = S.run, s = r.sources || {}, out = [];
+  const ovp = Object.entries(s).filter(([k]) => k.startsWith("ovp_")), bad = ovp.filter(([,v]) => !v.ok);
+  const badge = (key, st, label, tip) => h(E.Tooltip, {key, text:tip}, h("span", {tabIndex:0}, h(E.Badge, {status:st}, label)));
+  out.push(badge("ovp", bad.length ? "error" : "success", "OVP reports", bad.length ? bad.map(([k,v]) => k.slice(4)+": "+(v.msg||"failed")).join("; ") : `${ovp.length} partner reports for ${fmtWindow(r.window)}`));
+  out.push(badge("crawl", s.crawlex && s.crawlex.ok ? "success" : "error", "CrawlEX", s.crawlex && s.crawlex.ok ? `Line statuses read ${fmtDate(r.createdAt)}` : ((s.crawlex && s.crawlex.msg) || "Not read")));
+  for (const p of partners()) {
+    const a = p.approval;
+    if (isSheet(a.mode)) { const v = s["gsheet_"+p.id]; out.push(badge("g"+p.id, v && v.ok ? "success" : "error", p.name + " sheet", v ? (v.ok ? `Read with run ${fmtDate(r.createdAt)}` : v.msg) : "Not read yet. Run now to read it.")); }
+    if (isUpload(a.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(badge("u"+p.id, "error", p.name + " file", "No file uploaded")); else if (m) { const age = daysAgo(m.uploadedAt); out.push(badge("u"+p.id, age > 14 ? "warning" : "success", p.name + " file", `${m.fileName}, ${age} days old${age > 14 ? " (stale)" : ""}`)); } }
+  }
+  return h(E.Stack, {direction:"row", gap:250, wrap:true}, out);
+}
+function ProgressCard(){
+  return h(E.Card, {title: S.running ? "Running the pipeline" : "Last Run now"},
+    h(E.Stack, {direction:"column", gap:100}, S.progress.slice(-12).map((l,i) => h(E.Text, {key:i, variant: l.startsWith("  Failed") || l.startsWith("Run failed") ? "strong" : "muted"}, l)),
+      !S.running ? h("div", null, h(E.LinkButton, {onClick:()=>{ S.progress = []; render(); }}, "Hide")) : null));
+}
+function noConfig(){
+  return h(E.EmptyState, {icon:"settings", title:"No partner setup saved", action:h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>writeConfig(DEFAULT_PARTNERS)}, "Load default partners")},
+    "Load the five default partners (TripleLift, Nexxen, PubMatic oRTB, Index Exchange, Magnite). You can edit them in Partners & settings.");
+}
+function noRun(){
+  return h(E.EmptyState, {icon:"dashboard", title:"No runs yet", action:h(E.Button, {variant:"primary", disabled:!S.mcp, onClick:runPipeline}, "Run now")},
+    "Run now pulls the Network domain list and each partner's connection from OVP, the ads.txt lines from CrawlEX and the approval sheets, then saves the snapshot here.");
+}
+
+/* ---------- overview ---------- */
+function openFiltered(pid, key, labels){ S.filters[pid] = labels ? [{key, operator:"Any of these", value:labels}] : []; S.search[pid] = ""; go("p-" + pid); }
+function OverviewView(){
+  const comp = computed();
+  const all = partners().map(p => [p, summarize(comp[p.id].rows.filter(accountMatch))]);
+  const sending = all.reduce((a,[,s]) => a + s.sendAny, 0), ready = all.reduce((a,[,s]) => a + s.RNC, 0), review = all.reduce((a,[,s]) => a + s.RV, 0);
+  const doms = domainRows().filter(r => !S.accounts.length || r.accts.some(a => S.accounts.includes(a[0])));
+  const tiles = h(E.Grid, {min:180, gap:500},
+    h(E.MetricTile, {label:"Network domains", value:int(doms.length)}),
+    h(E.MetricTile, {label:"Network revenue", value:money(doms.reduce((a,r)=>a+r.net,0))}),
+    h(E.MetricTile, {label:"Sending, not ready", value:int(sending)}),
+    h(E.MetricTile, {label:"Ready, not connected", value:int(ready)}),
+    review ? h(E.MetricTile, {label:"Needs review", value:int(review)}) : null);
+  const link = (pid, n, key, labels) => h(E.LinkButton, {onClick:()=>openFiltered(pid, key, labels)}, int(n));
+  const cards = all.map(([p, s]) => {
+    const c = comp[p.id]; const mode = p.approval.mode;
+    const rows = [
+      {label:"Domains", value:link(p.id, s.domains)},
+      {label:"Ads.txt = Yes", value:link(p.id, s.adsYes, "ads", ["Yes","Yes - invalid format"])},
+      {label: mode === "not_required" ? "Approval not required" : mode === "gsheet_reject" ? "Not rejected" : mode === "statuscode" ? "Approved or no code yet" : "Approved", value:link(p.id, s.approved, "ap", Object.keys(AP).filter(k => AP_OK.has(k)).map(k => AP[k][0]))},
+      {label:"Live", value:link(p.id, s.L, "cn", ["Live"]), tag:"Live", tagStatus:"success", band:false},
+      {label:"Requests, no imps", value:link(p.id, s.R, "cn", ["Requests, no imps"])},
+      {label:"Not connected", value:link(p.id, s.N, "cn", ["Not connected"])},
+      {label:"Sending without ads.txt", value:link(p.id, s.SA, "fl", [FL.SA[0], FL.SAP[0]]), tag: s.SA ? "Fix" : undefined, tagStatus:"error"},
+      mode !== "not_required" ? {label:"Sending without approval", value:link(p.id, s.SP, "fl", [FL.SP[0], FL.SAP[0]]), tag: s.SP ? "Fix" : undefined, tagStatus:"error"} : null,
+      mode === "statuscode" ? {label:"Needs review (status code)", value:link(p.id, s.RV, "fl", [FL.RV[0]]), tag: s.RV ? "Review" : undefined, tagStatus:"warning"} : null,
+      {label:"Ready, not connected", value:link(p.id, s.RNC, "fl", [FL.RNC[0]])},
+      {label:"Ready, no imps", value:link(p.id, s.RNI, "fl", [FL.RNI[0]])}
+    ].filter(Boolean).map(r => { const o = {...r}; delete o.band; if (!o.tag) { delete o.tag; delete o.tagStatus; } if (o.label === "Live") { delete o.tag; delete o.tagStatus; } return o; });
+    return h(E.Card, {key:p.id, title:p.name},
+      h(E.Stack, {direction:"column", gap:300},
+        !c.hasConn ? h(E.Alert, {status:"warning"}, "No connection report for this partner in the latest run. Run now to fetch it.") : null,
+        !c.hasAppr ? h(E.Alert, {status:"warning", action:"Open approval sources", onAction:()=>go("approvals")}, "No approval source loaded yet.") : null,
+        h(E.KeyValueList, {rows, footer:{label:"Partner revenue", value:money(s.rev), tone:"highlight"}})));
+  });
+  return h(E.Stack, {direction:"column", gap:500},
+    AccountFilterBar(),
+    tiles,
+    h(E.Grid, {min:300, gap:500}, cards),
+    ChangeLog(comp));
+}
+function AccountFilterBar(){
+  const accts = accountList();
+  return h(E.FilterBar, {date:false, defs:[{key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accts}],
+    filters: S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : [],
+    onChange: f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; render(); }});
+}
+function accountList(){
+  if (S._acctList && S._acctList.run === S.run) return S._acctList.list;
+  const m = new Map(); for (const r of domainRows()) for (const [a,v] of r.accts) m.set(a, (m.get(a)||0)+v);
+  const list = [...m.entries()].sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
+  S._acctList = {run:S.run, list}; return list;
+}
+function ChangeLog(comp){
+  if (!S.prevMeta) return h(E.Card, {title:"Change log"}, Txt("muted", "The change log starts after the next run. It compares each run with the one before it."));
+  if (!S.prevStatus) return h(E.Card, {title:"Change log"}, h(E.Loader, {size:24, label:"Loading the previous run"}));
+  const blocks = partners().map(p => {
+    const prev = S.prevStatus[p.id];
+    if (!prev) return h(E.CollapsibleCard, {key:p.id, title:p.name, value:"Not in the previous run"});
+    const ch = [];
+    for (const r of comp[p.id].rows) {
+      if (!accountMatch(r)) continue;
+      const pv = prev[r.d]; if (!pv) continue;
+      const [pa,,pc,pf] = pv.split("|");
+      if (r.fl && r.fl !== pf && (r.fl.startsWith("S") || r.fl === "RNC" || r.fl === "RV")) ch.push([r, "New flag", FL[r.fl][0], FL[r.fl][1]]);
+      const okNow = r.ads==="Y"||r.ads==="YI", okPrev = pa==="Y"||pa==="YI";
+      if (okPrev && !okNow && r.ads !== "?") ch.push([r, "Lost a core line", ADS[r.ads][0], "error"]);
+      if (!okPrev && okNow && pa !== "?") ch.push([r, "Line added", "Line found", "success"]);
+      if (pc === "N" && r.cn !== "N") ch.push([r, "Newly connected", CN[r.cn][0], "success"]);
+      if (pc !== "N" && r.cn === "N") ch.push([r, "Disconnected", "No requests", "warning"]);
+    }
+    const cnt = k => ch.filter(x => x[1] === k).length;
+    const summary = `${cnt("New flag")} new flags · ${cnt("Lost a core line")} lost a line · ${cnt("Newly connected")} connected · ${cnt("Disconnected")} disconnected`;
+    return h(E.CollapsibleCard, {key:p.id, title:p.name, value:summary, defaultOpen: cnt("New flag") + cnt("Lost a core line") > 0},
+      ch.length ? h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:ch.sort((a,b)=>b[0].net-a[0].net).slice(0,200).map(([r,k,t,st], i) => ({id:i, d:r.d, acct:r.acct, k, t, st, net:r.net})),
+        onRowClick: row => { S.drawer = {d:row.d, pid:p.id}; render(); },
+        columns:[{key:"d", label:"Domain"}, {key:"acct", label:"Account", maxWidth:220}, {key:"k", label:"Change"}, {key:"t", label:"Now", render:r => h(E.StatusText, {status:r.st||undefined}, r.t)}, {key:"net", label:"Network revenue", numeric:true, render:r => money(r.net)}]})
+      : Txt("muted", "No changes since the previous run."));
+  });
+  return h(E.Stack, {direction:"column", gap:300},
+    h(E.Text, {variant:"title"}, "Change log"),
+    Txt("muted", `This run compared with ${fmtDate(S.prevMeta.createdAt)} (window ${fmtWindow(S.prevMeta.window)})`),
+    blocks);
+}
+
+/* ---------- partner tab ---------- */
+function partnerDefs(p, rows){
+  const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
+  return [
+    {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
+    {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
+    {key:"ap", label:"Approval", plural:"Approval statuses", icon:"status", type:"list", options:present(AP, "ap")},
+    {key:"cn", label:"Connection", plural:"Connection statuses", icon:"status", type:"list", options:present(CN, "cn")},
+    {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}
+  ];
+}
+function labelOf(key, r){ return key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
+function passFilters(r, fs, q){
+  for (const f of fs) {
+    if (f.key === "account" || !f.value || !f.value.length) continue;
+    const hit = f.value.includes(labelOf(f.key, r));
+    if ((f.operator || "").startsWith("None") ? hit : !hit) return false;
+  }
+  if (q) { q = q.toLowerCase(); if (!r.d.includes(q) && !r.acct.toLowerCase().includes(q)) return false; }
+  return true;
+}
+function PartnerView(p){
+  const comp = computed(); const c = comp[p.id];
+  const fs = S.filters[p.id] || [];
+  const filtersWithAcct = (S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : []).concat(fs.filter(f => f.key !== "account"));
+  let rows = c.rows.filter(r => accountMatch(r) && passFilters(r, fs, S.search[p.id]));
+  const s = summarize(rows);
+  const cols = [
+    {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
+    {key:"acct", label:"Account", sortable:true, maxWidth:240},
+    {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : "")},
+    {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
+    {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
+    {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
+    {key:"im", label:"Impressions", numeric:true, sortable:true, render:r => int(r.im)},
+    {key:"rev", label:"Partner revenue", numeric:true, sortable:true, render:r => money(r.rev)},
+    {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
+    {key:"fl", label:"Flag", sortable:true, sortValue:r => r.fl ? FL[r.fl][0] : "", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl) : "--")}
+  ];
+  let tableRows = rows;
+  if (S.groupBy) {
+    const groups = new Map();
+    for (const r of rows) { const g = S.accounts.length === 1 ? S.accounts[0] : r.accts[0][0]; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
+    tableRows = [];
+    for (const [g, rs] of [...groups.entries()].sort((a,b) => b[1].reduce((x,r)=>x+r.net,0) - a[1].reduce((x,r)=>x+r.net,0))) {
+      const gs = summarize(rs); rs.sort((a,b)=>b.net-a.net);
+      tableRows.push({id:"g:"+g, group:true, highlight:true, d:`${g} (${rs.length})`, acct:"", adsTxt:`${gs.adsYes} Yes`, apTxt:`${gs.approved} OK`, cnTxt:`${gs.L} Live`, rq:gs.rq, im:gs.im, rev:gs.rev, net:gs.net, flTxt: gs.sendAny ? `${gs.sendAny} sending without` : (gs.RNC ? `${gs.RNC} ready` : "--")});
+      tableRows.push(...rs);
+    }
+  }
+  const empty = h(E.EmptyState, {icon:"search", title:"No domains match", action:h(E.LinkButton, {onClick:()=>{ S.filters[p.id] = []; S.search[p.id] = ""; S.accounts = []; render(); }}, "Clear filters")}, "Remove a filter or change the search.");
+  return h(E.Stack, {direction:"column", gap:500},
+    h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.search[p.id] || "", onSearch:e => { S.search[p.id] = e && e.target ? e.target.value : String(e||""); render(); },
+      defs:partnerDefs(p, c.rows), filters:filtersWithAcct,
+      onChange:f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; S.filters[p.id] = f.filter(x => x.key !== "account"); render(); }},
+      h(E.Toggle, {label:"Group by account", checked:S.groupBy, onChange:v => { S.groupBy = v; render(); }})),
+    h(E.Table, {key:"t-"+p.id+(S.groupBy?"-g":""), caption:p.name + " domains", rows:tableRows, columns:cols, minWidth:1200, density:"compact", stickyHeader:true, maxHeight:"70vh",
+      defaultSort: S.groupBy ? undefined : {key:"net", dir:"desc"}, manualSort:S.groupBy, pageSize:S.groupBy ? undefined : 100,
+      onRowClick: r => { if (r.group) { S.accounts = [r.d.replace(/ \(\d+\)$/,"")]; S.groupBy = false; render(); } else { S.drawer = {d:r.d, pid:p.id}; render(); } },
+      totals:{rq:int(s.rq), im:int(s.im), rev:money(s.rev), net:money(s.net), ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.sendAny)} sending`},
+      totalsLabel:`All ${int(rows.length)}`, empty}),
+    SourcesNote(p, c));
+}
+function SourcesNote(p, c){
+  const a = p.approval;
+  const rows = [
+    {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
+    {label:"Required ads.txt lines", value: c.lines.length ? c.lines.join("  ·  ") : `No CrawlEX lines found for ${p.ssps.join(", ")}`},
+    {label:"CrawlEX read", value:fmtDate(S.run.createdAt)},
+    {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
+  ];
+  if (a.mode === "statuscode") rows.push({label:"Status code rule", value:`Most-requested code per domain. ${(a.approvedCodes||[]).join(", ")} = Approved; ${(a.rejectedCodes||[]).join(", ")} = Rejected; other codes = Needs review; no code = No code yet`});
+  if (a.mode === "gsheet_reject") rows.push({label:"Reject list rule", value:"Domains on the list are Rejected. Every other domain counts as Not rejected."});
+  return h(E.Card, {title:"Sources"}, h(E.Stack, {direction:"column", gap:300}, rows.map((r, i) => h(E.Stack, {key:i, direction:"column", gap:50},
+    h(E.Text, {variant:"overline"}, r.label), h(E.Text, {variant:"body", style:{overflowWrap:"anywhere"}}, r.value)))));
+}
+
+/* ---------- accounts ---------- */
+function AccountsView(){
+  const comp = computed(); const ps = partners(); const doms = domainRows();
+  const acc = new Map();
+  doms.forEach((r, i) => { for (const [a, v] of r.accts) { if (!acc.has(a)) acc.set(a, {id:a, a, idx:[], net:0}); const o = acc.get(a); o.idx.push(i); o.net += v; } });
+  const q = S.acctQ.toLowerCase();
+  const list = [...acc.values()].filter(o => !q || o.a.toLowerCase().includes(q));
+  for (const o of list) for (const p of ps) { const rows = o.idx.map(i => comp[p.id].rows[i]); o["na_"+p.id] = rows.filter(r=>!(r.ads==="Y"||r.ads==="YI")).length; o["s_"+p.id] = rows.filter(r=>r.fl.startsWith("S") || r.fl === "RV").length; o["l_"+p.id] = rows.filter(r=>r.cn==="L").length; }
+  const cols = [{key:"a", label:"Account", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.accounts = [o.a]; go("p-" + ps[0].id); }}, o.a)}, {key:"n", label:"Domains", numeric:true, sortable:true, sortValue:o=>o.idx.length, render:o => int(o.idx.length)}, {key:"net", label:"Network revenue", numeric:true, sortable:true, render:o => money(o.net)}];
+  for (const p of ps) cols.push({key:"na_"+p.id, label:p.name, sortable:true, render:o => h(E.Stack, {direction:"row", gap:200, align:"center"},
+    h(E.Tooltip, {text:`${o["na_"+p.id]} domains missing the ${p.name} line · ${o["l_"+p.id]} live · ${o["s_"+p.id]} sending without ads.txt/approval or needing review`}, h("span", {tabIndex:0}, h(E.StatusText, {status: o["s_"+p.id] ? "error" : o["na_"+p.id] ? "warning" : "success"}, `${o["na_"+p.id]} missing · ${o["l_"+p.id]} live${o["s_"+p.id] ? " · " + o["s_"+p.id] + " sending" : ""}`))))});
+  return h(E.Stack, {direction:"column", gap:500},
+    h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Find an account", searchValue:S.acctQ, onSearch:e => { S.acctQ = e && e.target ? e.target.value : ""; render(); }}),
+    Txt("muted", "Click an account to filter every partner tab to its domains. A domain served under several accounts counts under each. Per partner: domains missing the line · live · sending without ads.txt or approval."),
+    h(E.Table, {rows:list, columns:cols, minWidth:1400, density:"compact", defaultSort:{key:"net", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh", caption:"Accounts"}));
+}
+
+/* ---------- approvals ---------- */
+function ApprovalsView(){
+  const doms = new Set(domainRows().map(r=>r.d));
+  const cards = partners().map(p => {
+    const a = p.approval, mode = a.mode;
+    let body;
+    if (mode === "not_required") body = Txt("muted", "This partner doesn't need domain approval. Change it in Partners & settings.");
+    else if (isSheet(mode)) {
+      const part = S.parts["appr_"+p.id]; const keys = part ? Object.keys(part.map) : []; const match = keys.filter(k => doms.has(k)).length;
+      body = h(E.Stack, {direction:"column", gap:300},
+        h(E.SpecList, {rows:[
+          {label:"Source", value:h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, a.tab)},
+          {label:"Columns", value: mode === "gsheet" ? `${a.domainCol} domain, ${a.statusCol} status (latest row per domain wins)` : `${a.domainCol} domain (on list = Rejected)`},
+          {label:"Rows read (latest run)", value: part ? int(part.rows) : "Not read yet"},
+          {label:"Distinct domains", value:int(keys.length)},
+          {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} in Network list)` : "--"}]}),
+        !part ? h(E.Alert, {status:"info"}, "This sheet is read on every run. Run now to read it.") : null);
+    } else {
+      const ap = S.approvals[p.id], meta = ap && ap._meta, map = S.maps[p.id];
+      const keys = map ? Object.keys(map) : []; const match = keys.filter(k => doms.has(k)).length;
+      const vers = S.versions[p.id];
+      if (vers === undefined && S.db) { S.versions[p.id] = null; loadVersions(p.id); }
+      const pend = S.pending && S.pending.pid === p.id ? S.pending : null;
+      const hint = mode === "statuscode" ? "CSV or XLSX with domain, status code and ad requests (e.g. the Magnite Performance Analytics scheduled report, last 7 days)" : mode === "allowlist" ? "CSV or XLSX with one domain column" : "CSV or XLSX with a domain column and a status column";
+      body = h(E.Stack, {direction:"column", gap:300},
+        meta ? h(E.SpecList, {rows:[
+          {label:"Active file", value:meta.fileName, strong:true},
+          {label:"Uploaded", value:`${fmtDate(meta.uploadedAt)} by ${nameOf(meta)}`},
+          {label:"Rows", value:int(meta.rowCount)},
+          {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} of ${int(keys.length)} in Network list)` : "--"},
+          mode === "statuscode" && meta.counts ? {label:"Domains by result", value:Object.entries(meta.counts).map(([k,n]) => `${AP[k] ? AP[k][0] : k} ${int(n)}`).join(" · ")} : null,
+          daysAgo(meta.uploadedAt) > 14 ? {label:"Age", value:`${daysAgo(meta.uploadedAt)} days (stale)`, badge:"Stale"} : null].filter(Boolean)})
+        : h(E.Alert, {status:"warning"}, `No file uploaded yet. Every domain shows as ${mode === "allowlist" ? "Not on allowlist" : mode === "statuscode" ? "No code yet" : "Not submitted"}.`),
+        S.canWrite === false ? null : h(E.FileUpload, {title: mode === "statuscode" ? "Upload status code report" : mode === "allowlist" ? "Upload allowlist" : "Upload approval file", hint, accept:".csv,.xlsx,.xls,text/csv", onFiles:files => handleFile(p.id, files && files[0])}),
+        pend ? MappingStep(p, pend) : null,
+        h(E.Text, {variant:"overline"}, "Version history"),
+        vers ? (vers.length ? h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:vers, columns:[
+          {key:"fileName", label:"File", maxWidth:220},
+          {key:"uploadedAt", label:"Uploaded", render:v => `${fmtDate(v.uploadedAt)} · ${nameOf(v)}`},
+          {key:"rowCount", label:"Rows", numeric:true, render:v => int(v.rowCount)},
+          {key:"act", label:"", render:v => ap && ap.activeVersion === v.id ? h(E.Badge, {status:"success"}, "Active") : h(E.LinkButton, {onClick:()=>restoreVersion(p.id, v.id)}, "Restore")}]}) : Txt("muted", "No uploads yet."))
+          : h(E.Loader, {size:16, label:"Loading versions"}));
+    }
+    return h(E.Card, {key:p.id, title:`${p.name} · ${MODES[mode] || mode}`}, body);
+  });
+  return h(E.Stack, {direction:"column", gap:500},
+    Txt("muted", "Match rate is the share of the source's domains that appear in the Network domain list. Uploaded files older than 14 days are marked stale."),
+    h(E.Grid, {min:420, gap:500}, cards));
+}
+function MappingStep(p, pd){
+  const mode = p.approval.mode, opts = pd.headers.map((x,i) => x || `Column ${i+1}`);
+  const sel = (label, key) => h(E.Select, {label, options:opts, value:opts[pd[key]], width:220, onChange:v => { pd[key] = opts.indexOf(v); render(); }});
+  const preview = pd.rows.slice(0,5).map((r,i) => ({id:i, d:r[pd.domainIdx], s:r[pd.statusIdx], q:r[pd.reqIdx]}));
+  let readsAs = "";
+  if (mode === "statuscode") { const {map} = buildStatusCodeMap(pd, p); const c = {}; for (const v of Object.values(map)) { const k = v.split("|")[0]; c[k] = (c[k]||0)+1; } readsAs = `${int(Object.keys(map).length)} domains: ` + Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
+  else if (mode === "upload") { const c = {}; for (const r of pd.rows) { const k = canon(r[pd.statusIdx]); c[k] = (c[k]||0)+1; } readsAs = Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
+  else readsAs = `${int(pd.rows.length)} domains on the allowlist`;
+  const cols = [{key:"d", label:"Domain"}];
+  if (mode !== "allowlist") cols.push({key:"s", label:"Status"});
+  if (mode === "statuscode") cols.push({key:"q", label:"Ad requests", numeric:true});
+  return h(E.Card, {title:`Map columns · ${pd.fileName} · ${int(pd.rows.length)} rows`},
+    h(E.Stack, {direction:"column", gap:300},
+      h(E.Stack, {direction:"row", gap:250, wrap:true}, sel("Domain column", "domainIdx"), mode !== "allowlist" ? sel(mode === "statuscode" ? "Status code column" : "Status column", "statusIdx") : null, mode === "statuscode" ? sel("Ad requests column", "reqIdx") : null),
+      h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:preview, columns:cols}),
+      Txt("muted", "Reads as: " + readsAs),
+      h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", size:"sm", onClick:saveUpload}, "Save as active version"), h(E.Button, {variant:"secondary", size:"sm", onClick:()=>{ S.pending = null; render(); }}, "Cancel"))));
+}
+
+/* ---------- settings ---------- */
+function ConfigView(){
+  const ed = S.edit || (S.edit = JSON.parse(JSON.stringify(partners())));
+  const modeLabels = Object.values(MODES), modeOf = l => Object.keys(MODES).find(k => MODES[k] === l);
+  const list = v => String(v||"").split(",").map(s=>s.trim()).filter(Boolean);
+  const field = (p, label, key, hint, sub) => h(E.SettingRow, {label, hint}, h(E.TextField, {value: Array.isArray(sub ? p.approval[key] : p[key]) ? (sub ? p.approval[key] : p[key]).join(", ") : ((sub ? p.approval[key] : p[key]) || ""), width:320,
+    onChange:e => { const v = e.target.value; const arr = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes"].includes(key); if (sub) p.approval[key] = arr ? list(v) : v; else p[key] = arr ? list(v) : v; render(); }}));
+  const sspNames = (S.run && S.run.sspNames) || [];
+  const groups = ed.map((p, i) => h(E.SettingsGroup, {key:p.id, title:p.name || "New partner", description:`Id: ${p.id}`, aside:h(E.Button, {variant:"ghost", size:"sm", icon:"delete", onClick:()=>{ ed.splice(i,1); render(); }}, "Remove")},
+    field(p, "Display name", "name"),
+    field(p, "OVP demandPartner", "demandPartner", "Comma separated, exactly as OVP names them (e.g. Indexexchange, Media.Net, Smart Adserver)"),
+    field(p, "OVP demandType", "demandType", "Leave empty for any type"),
+    field(p, "CrawlEX SSPs", "ssps", "Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
+    h(E.SettingRow, {label:"Approval source"}, h(E.Select, {options:modeLabels, value:MODES[p.approval.mode], width:320, onChange:l => { p.approval = Object.assign({}, p.approval, {mode:modeOf(l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }})),
+    isSheet(p.approval.mode) ? [field(p, "Sheet id", "sheetId", "The id from the sheet's URL", true), field(p, "Tab", "tab", null, true), field(p, "Domain column", "domainCol", "Column letter", true), field(p, p.approval.mode === "gsheet" ? "Status column" : "Reason column (optional)", "statusCol", "Column letter", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null,
+    p.approval.mode === "statuscode" ? [field(p, "Approved codes", "approvedCodes", "Comma separated", true), field(p, "Rejected codes", "rejectedCodes", "Comma separated. Every other code means Needs review.", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
+  const daysRef = {v:S.settings.windowDays || 7}, exRef = {v:(S.settings.exclude||[]).join("\n")};
+  return h(E.Stack, {direction:"column", gap:500},
+    h(E.SettingsSection, {title:"Partners"},
+      Txt("muted", "Adding a partner needs three things: its OVP demandPartner value, its CrawlEX SSP name(s) and where its approvals come from. New CrawlEX lines for an SSP are picked up on the next run."),
+      groups,
+      h(E.Stack, {direction:"row", gap:250},
+        h(E.Button, {variant:"secondary", icon:"plus", onClick:()=>{ ed.push({id:"new-"+Math.random().toString(36).slice(2,6), name:"", demandPartner:[], demandType:[], ssps:[], approval:{mode:"not_required"}}); render(); }}, "Add partner"),
+        h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:savePartners}, "Save partners"),
+        h(E.Button, {variant:"ghost", onClick:()=>{ S.edit = null; render(); }}, "Discard changes"))),
+    h(E.SettingsSection, {title:"Run settings"},
+      h(E.SettingsGroup, {title:"Window and exclusions"},
+        h(E.SettingRow, {label:"Window (last N full days, UTC)"}, h(E.TextField, {type:"number", defaultValue:String(daysRef.v), width:120, onChange:e => { daysRef.v = e.target.value; S._days = e.target.value; }})),
+        h(E.SettingRow, {label:"Domain exclude list", hint:"One pattern per line, * is a wildcard (e.g. *.translate.goog)", stacked:true}, h(E.TextArea, {defaultValue:exRef.v, rows:4, onChange:e => { S._excl = e.target.value; }})),
+        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings(S._days ?? daysRef.v, String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean))}, "Save run settings"))),
+      h(E.Alert, {status:"info"}, "Daily refresh runs at 06:47 Asia/Jerusalem and the weekly digest on Mondays at 08:13, as Claude scheduled tasks on Ben's machine. Run now uses the same pipeline.")));
+}
+
+/* ---------- drawer ---------- */
+function DomainDrawer(){
+  const {d, pid} = S.drawer; const comp = computed(); const crawl = crawlIndex();
+  const dr = domainRows().find(r => r.d === d);
+  const close = () => { S.drawer = null; render(); };
+  if (!dr) return null;
+  const order = [pid, ...partners().map(p=>p.id).filter(x=>x!==pid)].filter(id => comp[id]);
+  return h(E.Drawer, {open:true, title:d, onClose:close, width:600, actions:[h(E.Button, {key:"a", variant:"secondary", size:"sm", icon:"link", onClick:()=>window.open("https://" + encodeURI(d) + "/ads.txt", "_blank", "noopener")}, "Open ads.txt")]},
+    h(E.Stack, {direction:"column", gap:500},
+      !crawl.crawled.has(d) && crawl.ok ? h(E.Alert, {status:"warning"}, "This domain isn't crawled yet. Add it to CrawlEX to check its ads.txt.") : null,
+      crawl.error[d] ? h(E.Alert, {status:"error", title:"ads.txt unreadable"}, crawl.error[d]) : null,
+      h(E.KeyValueList, {rows:dr.accts.map(([a,v]) => ({label:a, value:money(v)})), footer:{label:"Network revenue", value:money(dr.net), tone:"highlight"}}),
+      order.map(id => {
+        const c = comp[id], r = c.rows[dr.i !== undefined ? dr.i : c.rows.findIndex(x=>x.d===d)] || c.rows.find(x => x.d === d), p = c.p;
+        const lineRows = c.lines.map(l => {
+          let st = "Found", tone = "success";
+          if (!crawl.ok) { st = "Not checked"; tone = ""; }
+          else if (!crawl.crawled.has(d)) { st = "Not in CrawlEX"; tone = "error"; }
+          else if (crawl.error[d]) { st = "Error"; tone = "error"; }
+          else if (crawl.missing[l] && crawl.missing[l].has(d)) { st = "Missing"; tone = "error"; }
+          else if (crawl.invalid.has(d)) { st = "Found (invalid)"; tone = "warning"; }
+          return {label:l, value:h(E.StatusText, {status:tone||undefined}, st)};
+        });
+        const tip = apTooltip(id, r);
+        return h(E.Card, {key:id, title:p.name},
+          h(E.Stack, {direction:"column", gap:300},
+            r.fl ? h("div", null, h(E.Badge, {status:FL[r.fl][1] === "info" ? "info" : FL[r.fl][1]}, FL[r.fl][0])) : null,
+            h(E.SpecList, {rows:[...lineRows,
+              {label:"Approval", value:h(E.StatusText, {status:AP[r.ap][1]||undefined}, AP[r.ap][0])},
+              tip ? {label:"Approval detail", value:tip} : null,
+              {label:"Approval source", value:sourceText(p)},
+              {label:"Connection", value:h(E.StatusText, {status:CN[r.cn][1]||undefined}, CN[r.cn][0])},
+              {label:"Ad requests / impressions", value:`${int(r.rq)} / ${int(r.im)}`},
+              {label:"Partner revenue", value:money(r.rev)}].filter(Boolean)})));
+      })));
+}
+
+ReactDOM.createRoot(document.getElementById("app")).render(h(App));
+boot();
+</script>

@@ -1,0 +1,31 @@
+# Network Domain Readiness: scheduled run runbook
+
+Artifact: https://claude.ai/artifact/QhBfE8NmP6zmNxPMtd8bTE
+Scripts: this folder (`build_snapshot.py`, `weekly_digest.py`). Run them with `python3 -I`.
+Connectors: EXCO TOOLS (reports-builder get_report, crawlex kits, crawlex line_statuses), Google Sheets (get_values), and the ArtifactData tool for the page's storage.
+
+Large tool results are saved by Claude Code to a `tool-results/*.txt` file; copy that file into RAW under the name below. If a result comes back inline instead, write it to the file with the Write tool. Never paste report contents into the conversation.
+
+## Daily refresh (06:47 Asia/Jerusalem)
+
+1. `RAW=$(mktemp -d)` and `OUT=$(mktemp -d)`; also make `PREV=$(mktemp -d)` and `AP=$(mktemp -d)`.
+2. Config: ArtifactData `get` collection `config`, doc `partners`, `out_dir` = RAW, then move the file to `RAW/config.json`. Same for doc `settings` to `RAW/settings.json` (skip if missing). Window = the last `windowDays` (default 7) full UTC days ending yesterday.
+3. Domains: get_report product `ovp`, reportType `demand`, body `{dimensions:["domainDetected","accountName"], metrics:["revenue"], filters:{startDate:"<start> 00:00:00", endDate:"<end> 23:59:59", timezone:"UTC", adSourceOwner:["Network"]}, includeTotal:true}` → `RAW/domains.json`. Do not pass sortBy (HTTP 400).
+4. Connection, one call per partner in config: dimensions `["domainDetected"]`, metrics `["adRequest","impressions","revenue"]`, same filters plus `demandPartner: <partner.demandPartner>` and `demandType: <partner.demandType>` only when that list is non-empty → `RAW/conn_<partner.id>.json`.
+5. Lines: crawlex kits `{kit:"All Kits"}` → `RAW/kits.json`. Collect every line whose `ssp` is in any partner's `ssps`.
+6. ads.txt: line_statuses `{lines:<all partner lines>, status:"missing", limit:700, offset:0}`, then keep calling with `offset = next_offset` until `next_offset` is absent → `RAW/miss_0.json`, `miss_1.json`, … Then line_statuses `{lines:[<first partner line>], status:"any", limit:700}` paged the same way → `RAW/any_0.json`, … (limit 2000 fails; 700 works).
+7. Google Sheet partners (approval.mode = `gsheet` or `gsheet_reject`): get_values `spreadsheetId:<sheetId>`, `range:"'<tab>'!A:<later of domainCol/statusCol>"` → `RAW/appr_<id>.json`. `gsheet_reject` (e.g. TripleLift "Rejected Domains") means a domain on the list is Rejected.
+8. Upload/allowlist/statuscode partners (statuscode = Magnite status-code report uploaded in the page): ArtifactData `get` `approvals/<id>` → read `activeVersion`; then `get` collection `approvals/<id>/maps`, doc `<activeVersion>` with `out_dir` → move to `RAW/active_<id>.json`.
+9. Previous run: ArtifactData `query` collection `runs`, `order_by createdAt desc`, `limit 1` → note its id and its `summary`; `list` collection `runs/<prevId>/parts` with `out_dir` = PREV.
+10. Build: `python3 -I build_snapshot.py RAW OUT --run-id <yyyymmddTHHMM UTC>-schedule --start <start> --end <end> --trigger schedule --prev PREV/<path containing status_*.json>`.
+11. Write: one ArtifactData `batch` of `set` ops, each with `file_path`: every `OUT/part_<name>.json` → collection `runs/<runId>/parts`, doc `<name>`; then `OUT/meta.json` → collection `runs`, doc `<runId>` (meta last). Batch limit is 50 writes / 1 MiB; split into two batches if needed, meta in the last one.
+12. Alerts: read `OUT/digest.json`. Send ONE PushNotification only if (a) any partner has a non-empty `top50LostLine`, or (b) a partner's `sendingWithoutAdsTxtPartnerRevenue` is higher than `summary[pid].sendAdsRev` in the run from ~7 days ago (ArtifactData `query` runs where createdAt <= now-6.5 days, order desc, limit 1). Message: partner + what changed, under 200 characters. Otherwise send nothing.
+13. If a source fails, still write the run (the script marks failed sources) unless the domains report failed; then write nothing and push "Readiness daily run failed: <reason>".
+
+## Weekly digest (Mondays 08:13 Asia/Jerusalem)
+
+1. ArtifactData `query` `runs` order_by createdAt desc limit 1 → latest. Save that doc as `LATEST/meta.json` and `list` `runs/<latestId>/parts` with out_dir LATEST.
+2. `query` `runs` where createdAt <= latest.createdAt minus 6.5 days, order desc, limit 1 → `list` its parts into WEEKAGO (status docs only matter). If none, leave WEEKAGO empty.
+3. For each partner with approval mode upload/allowlist/statuscode: `get` `approvals/<id>` → `get` `approvals/<id>/versions/<activeVersion>` → save as `AP/version_<id>.json`.
+4. `python3 -I weekly_digest.py LATEST WEEKAGO AP DIGEST.md` → prints a one-line summary.
+5. PushNotification with that line plus the artifact link.

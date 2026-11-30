@@ -1,0 +1,308 @@
+/* EX.CO Design System — generated from tokens.json */
+:root, [data-theme="light"] {
+  --blue-100: #f0f4fe;
+  --blue-200: #e1e8fd;
+  --blue-300: #c4d2fc;
+  --blue-400: #a6bbfa;
+  --blue-500: #89a5f9;
+  --blue-600: #6b8ef7;
+  --blue-700: #6080de;
+  --blue-800: #5672c6;
+  --blue-900: #405594;
+  --blue-1000: #2b3963;
+  --pink-100: #fff6f6;
+  --pink-200: #ffeeed;
+  --pink-300: #ffdddc;
+  --pink-400: #ffccca;
+  --pink-500: #ffbbb9;
+  --pink-600: #ffaaa7;
+  --pink-700: #e59996;
+  --pink-800: #cc8886;
+  --pink-900: #996664;
+  --pink-1000: #664443;
+  --turquoise-100: #f0faf9;
+  --turquoise-200: #e1f5f4;
+  --turquoise-300: #c4ebe9;
+  --turquoise-400: #a6e0dd;
+  --turquoise-500: #89d6d2;
+  --turquoise-600: #6bccc7;
+  --turquoise-700: #60b8b3;
+  --turquoise-800: #56a39f;
+  --turquoise-900: #407a77;
+  --turquoise-1000: #2b5250;
+  --peach-100: #fff8f2;
+  --peach-200: #fff2e6;
+  --peach-300: #ffe4cd;
+  --peach-400: #ffd7b4;
+  --peach-500: #ffca9b;
+  --peach-600: #ffbc82;
+  --peach-700: #e5a975;
+  --peach-800: #cc9768;
+  --peach-900: #99714e;
+  --peach-1000: #664b34;
+  --purple-100: #f6f4fc;
+  --purple-200: #ede9fa;
+  --purple-300: #dbd2f5;
+  --purple-400: #c8bcef;
+  --purple-500: #b6a5ea;
+  --purple-600: #a48fe5;
+  --purple-700: #9481ce;
+  --purple-800: #8372b7;
+  --purple-900: #625689;
+  --purple-1000: #42395c;
+  --green-100: #f2f7ed;
+  --green-200: #e5efdb;
+  --green-300: #cce0b8;
+  --green-400: #b2d094;
+  --green-500: #99c171;
+  --green-600: #7fb14d;
+  --green-700: #729f45;
+  --green-800: #668e3e;
+  --green-900: #4c6a2e;
+  --green-1000: #33471f;
+  --yellow-100: #fff8ef;
+  --yellow-200: #fff2df;
+  --yellow-300: #ffe5be;
+  --yellow-400: #ffd89e;
+  --yellow-500: #ffcb7d;
+  --yellow-600: #ffbe5d;
+  --yellow-700: #e5ab54;
+  --yellow-800: #cc984a;
+  --yellow-900: #997238;
+  --yellow-1000: #664c25;
+  --red-100: #ffeded;
+  --red-200: #ffdbdb;
+  --red-300: #ffb8b8;
+  --red-400: #ff9494;
+  --red-500: #ff7070;
+  --red-600: #ff4d4d;
+  --red-700: #e54545;
+  --red-800: #cc3d3d;
+  --red-900: #992e2e;
+  --red-1000: #661f1f;
+  --gray-000: #ffffff;
+  --gray-100: #f9fafc;
+  --gray-200: #f2f6f8;
+  --gray-300: #e6ecf2;
+  --gray-400: #d9e3eb;
+  --gray-500: #cdd9e5;
+  --gray-600: #c0d0de;
+  --gray-700: #adbbc8;
+  --gray-800: #9aa6b2;
+  --gray-900: #737d85;
+  --gray-1000: #4d5359;
+  --gray-1100: #212428;
+  --text-headings: var(--gray-1000);
+  --text-body: var(--gray-900);
+  --text-muted: var(--gray-800);
+  --text-placeholder: var(--gray-700);
+  --text-disabled: var(--gray-600);
+  --text-link: var(--blue-800);
+  --text-inverse: var(--gray-000);
+  --text-on-action-white: var(--gray-000);
+  --text-on-action-black: var(--gray-1100);
+  --icons-default: var(--gray-1000);
+  --icons-on-action: var(--gray-000);
+  --surface-page-default: var(--gray-000);
+  --surface-page-secondary: var(--gray-100);
+  --surface-page-black: var(--gray-1100);
+  --navigation-surface: #f5f8fb;
+  --navigation-hover: #e9eff5;
+  --navigation-pressed: #dde7f0;
+  --navigation-border: #c0d0de;
+  --navigation-badge-ovp-surface: #faece0;
+  --navigation-badge-ovp-text: #f09d55;
+  --navigation-badge-adserver-surface: #ddf1f1;
+  --navigation-badge-adserver-text: #41b6b0;
+  --surface-overlay: var(--gray-100);
+  --surface-action: var(--blue-600);
+  --surface-action-light: var(--blue-100);
+  --surface-brand: var(--blue-600);
+  --border-default: var(--gray-400);
+  --border-subtle: var(--gray-300);
+  --border-strong: var(--gray-600);
+  --border-focus: var(--blue-600);
+  --border-brand: var(--blue-600);
+  --action-default: var(--blue-600);
+  --action-hover: var(--blue-700);
+  --action-pressed: var(--blue-800);
+  --action-disabled: var(--blue-300);
+  --action-light: var(--blue-100);
+  --status-error: var(--red-600);
+  --status-error-light: var(--red-100);
+  --status-success: var(--green-600);
+  --status-success-light: var(--green-100);
+  --status-warning: var(--yellow-600);
+  --status-warning-light: var(--yellow-100);
+  --status-info: var(--blue-600);
+  --status-info-light: var(--blue-100);
+  --admin-default: var(--pink-700);
+  --admin-light: var(--pink-100);
+  --secondary-default: var(--pink-600);
+  --secondary-light: var(--pink-100);
+  --chart-1: var(--blue-600);
+  --chart-2: var(--purple-700);
+  --chart-3: var(--pink-700);
+  --chart-4: var(--turquoise-700);
+  --chart-5: var(--yellow-700);
+  --chart-6: var(--green-700);
+  --chart-7: var(--red-600);
+  --chart-8: var(--blue-1000);
+  --chart-9: var(--peach-900);
+  --chart-10: var(--gray-1100);
+  --chart-tooltip: var(--gray-1100);
+  --chart-tooltip-value: var(--green-400);
+  --overlay-scrim: #21242866;
+  --shadow-control: 0 4px 15px rgba(156, 173, 188, 0.2);
+  --shadow-focus: 0 0 10px rgba(107, 142, 247, 0.25);
+  --shadow-segment: 0 4px 5px rgba(0, 0, 0, 0.1);
+  --shadow-overlay: 0 10px 40px rgba(33, 36, 40, 0.18);
+}
+:root {
+  --space-0: 0px;
+  --space-25: 1px;
+  --space-50: 2px;
+  --space-100: 4px;
+  --space-200: 8px;
+  --space-250: 10px;
+  --space-300: 12px;
+  --space-350: 14px;
+  --space-400: 16px;
+  --space-500: 20px;
+  --space-600: 24px;
+  --space-700: 28px;
+  --space-750: 30px;
+  --space-800: 32px;
+  --space-900: 36px;
+  --space-1000: 40px;
+  --radius-none: 0px;
+  --radius-xxs: 4px;
+  --radius-xs: 8px;
+  --radius-s: 10px;
+  --radius-m: 12px;
+  --radius-l: 14px;
+  --radius-pill: 999px;
+  --border-width-s: 1px;
+  --border-width-m: 2px;
+  --border-width-l: 4px;
+  --font-sans: Poppins, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.h1 {
+  font-family: var(--font-sans);
+  font-size: 60px;
+  line-height: 72px;
+  font-weight: 600;
+  letter-spacing: -1px;
+}
+.h2 {
+  font-family: var(--font-sans);
+  font-size: 48px;
+  line-height: 56px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.h3 {
+  font-family: var(--font-sans);
+  font-size: 40px;
+  line-height: 48px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.h4 {
+  font-family: var(--font-sans);
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.h5 {
+  font-family: var(--font-sans);
+  font-size: 24px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.h6 {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body-lg {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.body-md {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-md-medium {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.body-sm {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-sm-medium {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.body-sm-semibold {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body-xs {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-xs-medium {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.body-xs-semibold {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body-xxs {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-xxs-medium {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
