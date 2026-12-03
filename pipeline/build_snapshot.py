@@ -99,22 +99,32 @@ def compute_status(d, p, crawl, conn, appr_map):
         ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NCD"
     else:  # upload: stored as "<code>" or "<code>|<raw text>"
         ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NS"
-    rq, im, _rv = conn.get(d, (0, 0, 0))
-    cn = "L" if im > 0 else ("R" if rq > 0 else "N")
+    c = conn.get(d, (0, 0, 0, 0))
+    rq, im, rev = c[0], c[1], c[2]
+    has_resp = len(c) > 3
+    resp = c[3] if has_resp else None
+    cn = "L" if im > 0 else ("N" if rq <= 0 else ("R" if not has_resp else ("RS" if resp > 0 else "RQ")))
     ads_ok = ads in ("Y", "YI")
     ap_ok = ap in ("A", "NR", "NRJ", "NCD")
     active = rq > 0 or im > 0
-    if active and ads_ok and ap == "RV":
+    monetizing = im > 0 or rev > 0
+    # Action items (same order and codes as the page's ACTIONS)
+    if not active:
+        fl = "RNC" if ads_ok and ap_ok else ""
+    elif ap == "RV":
         fl = "RV"
-    elif active and not (ads_ok and ap_ok):
-        fl = "S" + ("A" if not ads_ok else "") + ("P" if not ap_ok and ap != "RV" else "")
-    elif ads_ok and ap_ok and not active:
-        fl = "RNC"
-    elif ads_ok and ap_ok and im == 0:
-        fl = "RNI"
+    elif not ap_ok:
+        fl = "KEEP" if monetizing else "DISC"
+    elif not ads_ok:
+        fl = "ADSFYI" if monetizing else "NOADS"
+    elif im == 0:
+        fl = "SNI"
     else:
         fl = ""
     return f"{ads}|{ap}|{cn}|{fl}"
+
+
+ACTIONABLE = ("RNC", "DISC", "NOADS", "SNI", "RV")
 
 
 def main():
@@ -194,7 +204,7 @@ def main():
     conns, part_conn, sources = {}, {}, {}
     for p in partners:
         f = os.path.join(R, f"conn_{p['id']}.json")
-        c = collections.defaultdict(lambda: [0, 0, 0.0])
+        c = collections.defaultdict(lambda: [0, 0, 0.0, 0])
         if os.path.exists(f):
             for r in data_rows(load(f)):
                 d = norm(r.get("domainDetected"))
@@ -203,11 +213,26 @@ def main():
                 c[d][0] += r.get("adRequest") or 0
                 c[d][1] += r.get("impressions") or 0
                 c[d][2] += r.get("revenue") or 0
+                c[d][3] += r.get("adResponse") or 0
             sources[f"ovp_{p['id']}"] = {"ok": True}
         else:
             sources[f"ovp_{p['id']}"] = {"ok": False, "msg": "report missing"}
         conns[p["id"]] = c
-        part_conn[p["id"]] = {d: [v[0], v[1], round(v[2], 4)] for d, v in c.items()}
+        part_conn[p["id"]] = {d: [v[0], v[1], round(v[2], 4), v[3]] for d, v in c.items()}
+
+    # Player loads per detected domain (OVP supply report), for volume context and the low-volume filter
+    part_supply = None
+    f = os.path.join(R, "supply.json")
+    if os.path.exists(f):
+        pl = collections.Counter()
+        for r in data_rows(load(f)):
+            d = norm(r.get("domainDetected"))
+            if d in domset:
+                pl[d] += r.get("playerLoad") or 0
+        part_supply = {"rows": dict(pl)}
+        sources["ovp_supply"] = {"ok": True}
+    else:
+        sources["ovp_supply"] = {"ok": False, "msg": "supply report missing"}
 
     # 5. Approvals
     appr_maps, part_appr = {}, {}
@@ -256,7 +281,7 @@ def main():
                 cnt["fl_" + fl] += 1
             rev += conns[p["id"]].get(d, (0, 0, 0))[2]
         status[p["id"]] = st
-        send_ads = sum(conns[p["id"]].get(d, (0, 0, 0))[2] for d, s in st.items() if s.split("|")[3] in ("SA", "SAP"))
+        send_ads = sum(conns[p["id"]].get(d, (0, 0, 0))[2] for d, s in st.items() if s.split("|")[0] not in ("Y", "YI", "?") and s.split("|")[2] != "N")
         summary[p["id"]] = dict(cnt, partnerRevenue=round(rev, 2), sendAdsRev=round(send_ads, 2))
 
     sources["crawlex"] = {"ok": crawl_ok}
@@ -273,7 +298,7 @@ def main():
         "networkRevenue": net_rev,
         "domainCount": len(rows),
         "summary": summary,
-        "parts": ["domains"] + (["crawl"] if crawl_ok else []) + [f"status_{p['id']}" for p in partners] + [f"conn_{p['id']}" for p in partners] + [f"appr_{k}" for k in part_appr],
+        "parts": ["domains"] + (["supply"] if part_supply else []) + (["crawl"] if crawl_ok else []) + [f"status_{p['id']}" for p in partners] + [f"conn_{p['id']}" for p in partners] + [f"appr_{k}" for k in part_appr],
     }
 
     def dump(name, obj):
@@ -282,6 +307,8 @@ def main():
 
     dump("meta.json", meta)
     dump("part_domains.json", {"rows": rows})
+    if part_supply:
+        dump("part_supply.json", part_supply)
     if crawl_ok:
         dump("part_crawl.json", part_crawl)
     for pid, st in status.items():
@@ -303,10 +330,11 @@ def main():
     digest = {"window": meta["window"], "partners": {}}
     for p in partners:
         st, pv = status[p["id"]], prev.get(p["id"], {})
-        new_send = [d for d, s in st.items() if s.split("|")[3] in ("SA", "SP", "SAP", "RV") and pv.get(d, "|||").split("|")[3] not in ("SA", "SP", "SAP", "RV")]
+        urgent = ("DISC", "NOADS", "SNI", "RV")
+        new_send = [d for d, s in st.items() if s.split("|")[3] in urgent and pv.get(d, "|||").split("|")[3] != s.split("|")[3]]
         rnc = sorted([d for d, s in st.items() if s.split("|")[3] == "RNC"], key=lambda d: -top_rev[d])[:10]
         lost = [d for d in top50 if d in st and d in pv and pv[d].split("|")[0] in ("Y", "YI") and st[d].split("|")[0] not in ("Y", "YI")]
-        send_ads_rev = round(sum(conns[p["id"]].get(d, (0, 0, 0))[2] for d, s in st.items() if "A" in s.split("|")[3][1:] and s.split("|")[3].startswith("S")), 2)
+        send_ads_rev = round(sum(conns[p["id"]].get(d, (0, 0, 0))[2] for d, s in st.items() if s.split("|")[0] not in ("Y", "YI", "?") and s.split("|")[2] != "N"), 2)
         digest["partners"][p["id"]] = {
             "name": p["name"],
             "newSending": [{"domain": d, "account": acct[d], "flag": st[d].split("|")[3]} for d in new_send],
@@ -317,7 +345,7 @@ def main():
         }
     dump("digest.json", digest)
     print(json.dumps({"runId": a.run_id, "domains": len(rows), "networkRevenue": net_rev,
-                      "summary": {k: {x: v[x] for x in ("cn_L", "cn_R", "cn_N", "partnerRevenue") if x in v} for k, v in summary.items()}}, indent=1))
+                      "summary": {k: {x: v[x] for x in ("cn_L", "cn_RS", "cn_RQ", "cn_N", "fl_RNC", "fl_DISC", "fl_NOADS", "fl_SNI", "partnerRevenue") if x in v} for k, v in summary.items()}}, indent=1))
 
 
 if __name__ == "__main__":

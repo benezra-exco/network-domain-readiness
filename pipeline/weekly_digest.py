@@ -11,7 +11,7 @@ Writes a Markdown digest to OUT_MD and prints a one-line push summary.
 import glob, json, os, sys
 from datetime import datetime, timezone
 
-FL = {"SA": "Sending without ads.txt", "SP": "Sending without approval", "SAP": "Sending without ads.txt + approval"}
+FL = {"DISC": "Not approved, not monetizing (disconnect)", "NOADS": "No ads.txt, not monetizing", "SNI": "Sending, no imps", "RV": "Needs review"}
 
 
 def load(p):
@@ -51,7 +51,7 @@ def main():
         new_send = sorted([d for d, s in st.items() if s.split("|")[3] in FL and pv.get(d, "|||").split("|")[3] not in FL], key=lambda d: -rev.get(d, 0))
         rnc = sorted([d for d, s in st.items() if s.split("|")[3] == "RNC"], key=lambda d: -rev.get(d, 0))[:10]
         md.append(f"## {names.get(pid, pid)}")
-        md.append(f"**New sending-without flags ({len(new_send)})**" + ("" if new_send else ": none"))
+        md.append(f"**New action items ({len(new_send)})**" + ("" if new_send else ": none"))
         for d in new_send[:25]:
             md.append(f"- {d} ({acct.get(d, '')}): {FL[st[d].split('|')[3]]}, ${rev.get(d, 0):,.0f} Network revenue")
         md.append(f"**Top 10 Ready, not connected**" + ("" if rnc else ": none"))
@@ -59,7 +59,7 @@ def main():
             md.append(f"- {d} ({acct.get(d, '')}): ${rev.get(d, 0):,.0f}")
         md.append("")
         if new_send:
-            push.append(f"{names.get(pid, pid)} +{len(new_send)} sending")
+            push.append(f"{names.get(pid, pid)} +{len(new_send)} actions")
     md.append("## Approval files")
     stale = []
     for f in sorted(glob.glob(os.path.join(apdir, "version_*.json"))):

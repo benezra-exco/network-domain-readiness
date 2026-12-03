@@ -40,7 +40,7 @@ const DEFAULT_PARTNERS = [
   {id:"index",name:"Index Exchange",demandPartner:["Indexexchange"],demandType:[],ssps:["Index oRTB","Index- Prebid"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
 ];
-const DEFAULT_SETTINGS = {windowDays:7, exclude:[]};
+const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500};
 const MODES = {
   not_required:"Not required",
   upload:"Uploaded file (domain + status)",
@@ -54,8 +54,27 @@ const CODE_MEANING = {"21":"URL ban","15":"URL is not whitelisted yet","16":"Set
 /* label, tone (success | warning | error | info | "" neutral) */
 const ADS = {Y:["Yes","success"],YI:["Yes - invalid format","warning"],N:["No","error"],NU:["No - ads.txt unreadable","error"],NC:["No - not in CrawlEX","error"],"?":["Not checked",""]};
 const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""]};
-const CN = {L:["Live","success"],R:["Requests, no imps","warning"],N:["Not connected",""]};
-const FL = {SA:["Sending without ads.txt","error"],SP:["Sending without approval","error"],SAP:["Sending without ads.txt + approval","error"],RV:["Needs review","warning"],RNC:["Ready, not connected","warning"],RNI:["Ready, no imps","info"],"":["No flag",""]};
+const CN = {L:["Live","success"],RS:["Responses, no imps","warning"],RQ:["Requests, no responses","error"],R:["Requests, no imps","warning"],N:["Not connected",""]};
+/* Action items. "Monetizing" = impressions or revenue > 0. Order = priority on the overview. */
+const FL = {
+  RNC:["Ready, not connected","warning"],
+  DISC:["Not approved, not monetizing","error"],
+  NOADS:["No ads.txt, not monetizing","error"],
+  SNI:["Sending, no imps","warning"],
+  RV:["Needs review","warning"],
+  KEEP:["Not approved, monetizing","info"],
+  ADSFYI:["No ads.txt, monetizing","info"],
+  "":["No action",""]
+};
+const ACTIONS = [
+  {code:"RNC", title:"Ready, not connected", what:"Ads.txt and approval are in place but no requests. Connect the partner on these domains.", tone:"warning"},
+  {code:"DISC", title:"Not approved, not monetizing", what:"Sending traffic without approval and earning nothing. Disconnect.", tone:"error"},
+  {code:"NOADS", title:"No ads.txt, not monetizing", what:"Sending traffic, the core line is missing and nothing serves. Get the line added or pause.", tone:"error"},
+  {code:"SNI", title:"Sending, no imps", what:"Ready and sending requests but no impressions. Check responses and the setup with the partner.", tone:"warning"},
+  {code:"RV", title:"Needs review", what:"Partner status code needs a person (e.g. Magnite 15, 54). See the code on hover.", tone:"warning"},
+  {code:"KEEP", title:"Not approved, monetizing", what:"FYI: no approval on file but it earns. Keep live and chase the approval.", tone:"info"},
+  {code:"ADSFYI", title:"No ads.txt, monetizing", what:"FYI: line missing but it earns. Lower priority.", tone:"info"}
+];
 const AP_OK = new Set(["A","NR","NRJ","NCD"]);
 
 /* ============================ state ============================ */
@@ -64,7 +83,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false,
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true,
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
@@ -142,29 +161,33 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (mode === "gsheet") { if (v == null) ap = "NS"; else { ap = canon(v); apRaw = v; } }
   else if (mode === "statuscode") { if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
   else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
-  const c = conn[d] || [0,0,0];
-  const rq = c[0]||0, im = c[1]||0, rev = c[2]||0;
-  const cn = im > 0 ? "L" : (rq > 0 ? "R" : "N");
-  const adsOk = ads === "Y" || ads === "YI", apOk = AP_OK.has(ap), active = rq > 0 || im > 0;
+  const c = conn[d] || [0,0,0,0];
+  const rq = c[0]||0, im = c[1]||0, rev = c[2]||0, hasResp = c.length > 3, resp = hasResp ? (c[3]||0) : null;
+  const cn = im > 0 ? "L" : rq > 0 ? (!hasResp ? "R" : resp > 0 ? "RS" : "RQ") : "N";
+  const adsOk = ads === "Y" || ads === "YI", apOk = AP_OK.has(ap), active = rq > 0 || im > 0, monetizing = im > 0 || rev > 0;
   let fl = "";
-  if (active && adsOk && ap === "RV") fl = "RV";
-  else if (active && !(adsOk && apOk)) fl = "S" + (adsOk?"":"A") + (apOk || ap === "RV" ? "" : "P");
-  else if (adsOk && apOk && !active) fl = "RNC";
-  else if (adsOk && apOk && im === 0) fl = "RNI";
-  return {ads, ap, apRaw, cn, fl, rq, im, rev};
+  if (!active) fl = adsOk && apOk ? "RNC" : "";
+  else if (ap === "RV") fl = "RV";
+  else if (!apOk) fl = monetizing ? "KEEP" : "DISC";
+  else if (!adsOk) fl = monetizing ? "ADSFYI" : "NOADS";
+  else if (im === 0) fl = "SNI";
+  return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk};
 }
+function isLow(net, pl){ const s = S.settings; return net < (+s.lowRevenue || 10) && (pl || 0) < (+s.lowPlayerLoads || 2500); }
+function visible(r){ return accountMatch(r) && !(S.hideLow && S.parts.supply && r.low); }
 function domainRows(){
-  const ex = JSON.stringify(S.settings.exclude||[]);
+  const ex = JSON.stringify([S.settings.exclude||[], S.settings.lowRevenue, S.settings.lowPlayerLoads]);
   if (S._dom && S._dom.run === S.run && S._dom.ex === ex) return S._dom.rows;
   const pats = (S.settings.exclude||[]).filter(Boolean).map(globRe);
+  const pls = (S.parts.supply && S.parts.supply.rows) || null;
   const rows = ((S.parts.domains && S.parts.domains.rows) || [])
     .filter(([d]) => !pats.some(r => r.test(d)))
-    .map(([d, accts]) => ({d, accts, net: accts.reduce((s,a)=>s+a[1],0), acct: accts.map(a=>a[0]).join(" / ")}));
+    .map(([d, accts]) => { const net = accts.reduce((s,a)=>s+a[1],0), pl = pls ? (pls[d] || 0) : null; return {d, accts, net, pl, low: pls ? isLow(net, pl) : false, acct: accts.map(a=>a[0]).join(" / ")}; });
   S._dom = {run:S.run, ex, rows};
   return rows;
 }
 function computed(){
-  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify(S.settings.exclude), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
+  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
   if (S._comp && S._comp.key === key) return S._comp.out;
   const crawl = crawlIndex(), doms = domainRows(), out = {};
   for (const p of partners()) {
@@ -172,22 +195,24 @@ function computed(){
     const lines = partnerLines(p), amap = partnerApprovalMap(p);
     out[p.id] = {
       p, lines, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
-      rows: doms.map((r, i) => Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)))
+      rows: doms.map((r, i) => Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)))
     };
   }
   S._comp = {key, out};
   return out;
 }
 function summarize(rows){
-  const s = {domains:rows.length, adsYes:0, approved:0, L:0, R:0, N:0, SA:0, SP:0, RV:0, sendAny:0, RNC:0, RNI:0, rev:0, net:0, rq:0, im:0};
+  const s = {domains:rows.length, adsYes:0, approved:0, L:0, RS:0, RQ:0, R:0, N:0, fl:{}, flNet:{}, flPl:{}, actionable:0, rev:0, net:0, rq:0, im:0, resp:0, pl:0};
+  for (const k of Object.keys(FL)) { s.fl[k] = 0; s.flNet[k] = 0; s.flPl[k] = 0; }
   for (const r of rows) {
-    if (r.ads==="Y"||r.ads==="YI") s.adsYes++;
+    if (r.adsOk) s.adsYes++;
     if (AP_OK.has(r.ap)) s.approved++;
     s[r.cn]++;
-    if (r.fl.startsWith("S")) { s.sendAny++; if (r.fl.includes("A")) s.SA++; if (r.fl.endsWith("P")) s.SP++; }
-    if (r.fl==="RV") s.RV++; if (r.fl==="RNC") s.RNC++; if (r.fl==="RNI") s.RNI++;
-    s.rev += r.rev; s.net += r.net; s.rq += r.rq; s.im += r.im;
+    s.fl[r.fl]++; s.flNet[r.fl] += r.net; s.flPl[r.fl] += r.pl || 0;
+    if (["RNC","DISC","NOADS","SNI","RV"].includes(r.fl)) s.actionable++;
+    s.rev += r.rev; s.net += r.net; s.rq += r.rq; s.im += r.im; s.resp += r.resp || 0; s.pl += r.pl || 0;
   }
+  s.noImps = s.RS + s.RQ + s.R;
   return s;
 }
 function accountMatch(r){ return !S.accounts.length || r.accts.some(a => S.accounts.includes(a[0])); }
@@ -281,8 +306,8 @@ async function savePartners(){
   if (bad) { toast(`Give “${bad.name||"Unnamed"}” a name, an OVP demandPartner and at least one CrawlEX SSP.`, "error"); return; }
   await writeConfig(list);
 }
-async function saveSettings(days, exclude){
-  try { await S.db.doc("config/settings").set({windowDays:Math.max(1, Math.min(31, +days || 7)), exclude, updatedAt:new Date().toISOString()}); toast("Run settings saved"); } catch (e) { writeErr(e); }
+async function saveSettings(days, exclude, lowRevenue, lowPlayerLoads){
+  try { await S.db.doc("config/settings").set({windowDays:Math.max(1, Math.min(31, +days || 7)), exclude, lowRevenue:Math.max(0, +lowRevenue || 0), lowPlayerLoads:Math.max(0, +lowPlayerLoads || 0), updatedAt:new Date().toISOString()}); toast("Run settings saved"); } catch (e) { writeErr(e); }
 }
 async function handleFile(pid, file){
   if (!file) return;
@@ -388,13 +413,20 @@ async function runPipeline(){
       log(`OVP: ${p.name} connection`);
       try {
         const extra = {demandPartner:p.demandPartner}; if (p.demandType && p.demandType.length) extra.demandType = p.demandType;
-        const rep = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected"], metrics:["adRequest","impressions","revenue"], filters:filt(extra)}});
+        const rep = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected"], metrics:["adRequest","adResponse","impressions","revenue"], filters:filt(extra)}});
         const c = {};
-        for (const r of (rep.data||[])) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; }
+        for (const r of (rep.data||[])) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; v[3] += r.adResponse||0; }
         for (const v of Object.values(c)) v[2] = Math.round(v[2]*1e4)/1e4;
         conn[p.id] = c; sources["ovp_"+p.id] = {ok:true};
       } catch (e) { sources["ovp_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
     }
+    let supplyPart = null;
+    try {
+      log("OVP: player loads by detected domain (supply)");
+      const sup = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"supply", body:{dimensions:["domainDetected"], metrics:["playerLoad"], filters:{startDate:w.start+" 00:00:00", endDate:w.end+" 23:59:59", timezone:"UTC"}}});
+      const pl = {}; for (const r of (sup.data||[])) { const d = norm(r.domainDetected); if (domset.has(d)) pl[d] = (pl[d]||0) + (r.playerLoad||0); }
+      supplyPart = {rows:pl}; sources.ovp_supply = {ok:true};
+    } catch (e) { sources.ovp_supply = {ok:false, msg:mcpMsg(e)}; log(`  Supply report failed: ${mcpMsg(e)}`); }
     const linesBySsp = {}; let sspNames = [], crawlPart = null;
     try {
       log("CrawlEX: All Kits");
@@ -432,6 +464,7 @@ async function runPipeline(){
     const meta = {id, createdAt:new Date().toISOString(), trigger:"manual", window:w, sources, partners:ps, sspNames,
       lines:Object.fromEntries(ps.flatMap(p=>p.ssps).map(s=>[s, linesBySsp[s]||[]])), networkRevenue:netRev, domainCount:rows.length, summary:{}, parts:[], by:S.me||null};
     const parts = {domains:{rows}};
+    if (supplyPart) parts.supply = supplyPart;
     if (crawlPart) parts.crawl = crawlPart;
     for (const [pid,c] of Object.entries(conn)) parts["conn_"+pid] = {rows:c};
     for (const [pid,a] of Object.entries(apprParts)) parts["appr_"+pid] = a;
@@ -441,8 +474,8 @@ async function runPipeline(){
       const st = {}; for (const r of comp[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}`;
       parts["status_"+p.id] = {status:st};
       const s = summarize(comp[p.id].rows);
-      const sendAdsRev = comp[p.id].rows.filter(r => r.fl === "SA" || r.fl === "SAP").reduce((a,r)=>a+r.rev,0);
-      meta.summary[p.id] = {domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_R:s.R, cn_N:s.N, sendAny:s.sendAny, RNC:s.RNC, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100};
+      const sendAdsRev = comp[p.id].rows.filter(r => !r.adsOk && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
+      meta.summary[p.id] = Object.assign({domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_RS:s.RS, cn_RQ:s.RQ, cn_N:s.N, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100}, Object.fromEntries(Object.entries(s.fl).filter(([k])=>k).map(([k,v])=>['fl_'+k, v])));
     }
     S.run = saved.run; S.parts = saved.parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     meta.parts = Object.keys(parts);
@@ -495,10 +528,10 @@ async function refreshApprovals(onlyPid){
 /* ============================ export ============================ */
 async function exportRows(p, rows, label){
   if (!S.downloads || typeof XLSX === "undefined") return;
-  const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Impressions","Partner Revenue","Network Revenue","Flag"]];
-  for (const r of rows) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.fl ? FL[r.fl][0] : ""]);
+  const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Ad Responses","Impressions","Partner Revenue","Network Revenue","Player Loads","Action"]];
+  for (const r of rows) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.resp ?? "", r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? "", r.fl ? FL[r.fl][0] : ""]);
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:18},{wch:13},{wch:12},{wch:14},{wch:15},{wch:32}];
+  ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:20},{wch:13},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13},{wch:30}];
   XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Partner",p.name],["Filters",label||"None"],["Rows",rows.length],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt]]), "Filters");
   const safe = s => String(s).replace(/[^A-Za-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,60);
@@ -515,13 +548,13 @@ function filterLabel(pid){
 async function exportXlsx(){
   if (!S.run || typeof XLSX === "undefined" || !S.downloads) return;
   const comp = computed(); const wb = XLSX.utils.book_new();
-  const sum = [["Partner","Domains","Ads = Yes","Approved / OK","Live","Requests, no imps","Not connected","Sending without ads.txt or approval","Needs review","Ready, not connected","Partner Revenue"]];
-  for (const p of partners()) { const s = summarize(comp[p.id].rows.filter(accountMatch)); sum.push([p.name, s.domains, s.adsYes, s.approved, s.L, s.R, s.N, s.sendAny, s.RV, s.RNC, Math.round(s.rev*100)/100]); }
+  const sum = [["Partner","Domains","Ads = Yes","Approved / OK","Live","Sending, no imps","Not connected",...ACTIONS.map(a=>a.title),"Partner Revenue"]];
+  for (const p of partners()) { const s = summarize(comp[p.id].rows.filter(visible)); sum.push([p.name, s.domains, s.adsYes, s.approved, s.L, s.noImps, s.N, ...ACTIONS.map(a=>s.fl[a.code]), Math.round(s.rev*100)/100]); }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sum), "Summary");
   for (const p of partners()) {
-    const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Impressions","Partner Revenue","Network Revenue","Flag"]];
-    for (const r of comp[p.id].rows.filter(accountMatch)) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.fl ? FL[r.fl][0] : ""]);
-    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:18},{wch:13},{wch:12},{wch:14},{wch:15},{wch:32}];
+    const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Ad Responses","Impressions","Partner Revenue","Network Revenue","Player Loads","Action"]];
+    for (const r of comp[p.id].rows.filter(visible)) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.resp ?? "", r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? "", r.fl ? FL[r.fl][0] : ""]);
+    const ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:20},{wch:13},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13},{wch:30}];
     XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   }
   const src = [["Item","Value"],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt + " (" + S.run.trigger + ")"],["Account filter",S.accounts.join(", ")||"All"],["Report","OVP demand, Ad Source Owner = Network, domainDetected"]];
@@ -624,31 +657,43 @@ function noRun(){
 function openFiltered(pid, key, labels){ S.filters[pid] = labels ? [{key, operator:"Any of these", value:labels}] : []; S.search[pid] = ""; go("p-" + pid); }
 function OverviewView(){
   const comp = computed();
-  const all = partners().map(p => [p, summarize(comp[p.id].rows.filter(accountMatch))]);
-  const sending = all.reduce((a,[,s]) => a + s.sendAny, 0), ready = all.reduce((a,[,s]) => a + s.RNC, 0), review = all.reduce((a,[,s]) => a + s.RV, 0);
-  const doms = domainRows().filter(r => !S.accounts.length || r.accts.some(a => S.accounts.includes(a[0])));
-  const tiles = h(E.Grid, {min:180, gap:500},
+  const all = partners().map(p => [p, summarize(comp[p.id].rows.filter(visible))]);
+  const doms = domainRows().filter(visible);
+  const tot = code => all.reduce((a,[,s]) => a + s.fl[code], 0);
+  const plTotal = doms.reduce((a,r)=>a+(r.pl||0),0);
+  const tiles = h(E.Grid, {min:170, gap:500},
     h(E.MetricTile, {label:"Network domains", value:int(doms.length)}),
     h(E.MetricTile, {label:"Network revenue", value:money(doms.reduce((a,r)=>a+r.net,0))}),
-    h(E.MetricTile, {label:"Sending, not ready", value:int(sending)}),
-    h(E.MetricTile, {label:"Ready, not connected", value:int(ready)}),
-    review ? h(E.MetricTile, {label:"Needs review", value:int(review)}) : null);
-  const link = (pid, n, key, labels) => h(E.LinkButton, {onClick:()=>openFiltered(pid, key, labels)}, int(n));
+    S.parts.supply ? h(E.MetricTile, {label:"Player loads", value:int(plTotal)}) : null,
+    h(E.MetricTile, {label:"Ready, not connected", value:int(tot("RNC"))}),
+    h(E.MetricTile, {label:"To disconnect", value:int(tot("DISC"))}));
+  const link = (pid, n, key, labels) => n ? h(E.LinkButton, {onClick:()=>openFiltered(pid, key, labels)}, int(n)) : h("span", {style:{color:"var(--text-muted)"}}, "0");
+  const actRows = ACTIONS.filter(x => x.code !== "RV" || all.some(([,s]) => s.fl.RV)).map(x => {
+    const row = {id:x.code, x, total:tot(x.code), net:all.reduce((a,[,s]) => a + s.flNet[x.code], 0), pl:all.reduce((a,[,s]) => a + s.flPl[x.code], 0)};
+    for (const [p, s] of all) row["p_"+p.id] = s.fl[x.code];
+    return row;
+  });
+  const actCols = [
+    {key:"title", label:"Action item", render:r => h(E.Stack, {direction:"column", gap:50}, h(E.StatusText, {status:r.x.tone}, r.x.title), h(E.Text, {variant:"muted", style:{whiteSpace:"normal", maxWidth:360, fontSize:"var(--font-size-xs, 12px)"}}, r.x.what))},
+    ...all.map(([p]) => ({key:"p_"+p.id, label:p.name, numeric:true, render:r => link(p.id, r["p_"+p.id], "fl", [FL[r.x.code][0]])})),
+    {key:"total", label:"Domain-partner pairs", numeric:true, render:r => int(r.total)},
+    {key:"net", label:"Network revenue", numeric:true, render:r => money(r.net)}
+  ];
+  if (S.parts.supply) actCols.push({key:"pl", label:"Player loads", numeric:true, render:r => int(r.pl)});
   const cards = all.map(([p, s]) => {
     const c = comp[p.id]; const mode = p.approval.mode;
+    const acts = ACTIONS.filter(x => s.fl[x.code] || ["RNC","NOADS","SNI"].includes(x.code) || (x.code === "DISC" && mode !== "not_required"));
     const rows = [
       {label:"Domains", value:link(p.id, s.domains)},
       {label:"Ads.txt = Yes", value:link(p.id, s.adsYes, "ads", ["Yes","Yes - invalid format"])},
       {label: mode === "not_required" ? "Approval not required" : mode === "gsheet_reject" ? "Not rejected" : mode === "statuscode" ? "Approved or no code yet" : "Approved", value:link(p.id, s.approved, "ap", Object.keys(AP).filter(k => AP_OK.has(k)).map(k => AP[k][0]))},
-      {label:"Live", value:link(p.id, s.L, "cn", ["Live"]), tag:"Live", tagStatus:"success", band:false},
-      {label:"Requests, no imps", value:link(p.id, s.R, "cn", ["Requests, no imps"])},
+      {label:"Live", value:link(p.id, s.L, "cn", ["Live"])},
+      {label:"Responses, no imps", value:link(p.id, s.RS + s.R, "cn", ["Responses, no imps","Requests, no imps"])},
+      {label:"Requests, no responses", value:link(p.id, s.RQ, "cn", ["Requests, no responses"])},
       {label:"Not connected", value:link(p.id, s.N, "cn", ["Not connected"])},
-      {label:"Sending without ads.txt", value:link(p.id, s.SA, "fl", [FL.SA[0], FL.SAP[0]]), tag: s.SA ? "Fix" : undefined, tagStatus:"error"},
-      mode !== "not_required" ? {label:"Sending without approval", value:link(p.id, s.SP, "fl", [FL.SP[0], FL.SAP[0]]), tag: s.SP ? "Fix" : undefined, tagStatus:"error"} : null,
-      mode === "statuscode" ? {label:"Needs review (status code)", value:link(p.id, s.RV, "fl", [FL.RV[0]]), tag: s.RV ? "Review" : undefined, tagStatus:"warning"} : null,
-      {label:"Ready, not connected", value:link(p.id, s.RNC, "fl", [FL.RNC[0]])},
-      {label:"Ready, no imps", value:link(p.id, s.RNI, "fl", [FL.RNI[0]])}
-    ].filter(Boolean).map(r => { const o = {...r}; delete o.band; if (!o.tag) { delete o.tag; delete o.tagStatus; } if (o.label === "Live") { delete o.tag; delete o.tagStatus; } return o; });
+      ...acts.map(x => Object.assign({label:x.title, value:link(p.id, s.fl[x.code], "fl", [FL[x.code][0]])},
+        s.fl[x.code] && x.tone !== "info" ? {tag: x.code === "RNC" ? "Quick fix" : x.code === "DISC" ? "Disconnect" : "Act", tagStatus: x.tone === "error" ? "error" : "warning"} : {}))
+    ];
     return h(E.Card, {key:p.id, title:p.name},
       h(E.Stack, {direction:"column", gap:300},
         !c.hasConn ? h(E.Alert, {status:"warning"}, "No connection report for this partner in the latest run. Run now to fetch it.") : null,
@@ -658,14 +703,23 @@ function OverviewView(){
   return h(E.Stack, {direction:"column", gap:500},
     AccountFilterBar(),
     tiles,
+    h(E.Card, {title:"Action items", flush:true},
+      h(E.Table, {rows:actRows, columns:actCols, minWidth:900, density:"compact", striped:false, framed:false, caption:"Action items by partner"})),
     h(E.Grid, {min:300, gap:500}, cards),
     ChangeLog(comp));
+}
+function LowToggle(){
+  if (!S.parts.supply) return null;
+  const n = domainRows().filter(r => r.low && accountMatch(r)).length;
+  const st = S.settings;
+  return h(E.Tooltip, {text:`Low volume = Network revenue under $${+st.lowRevenue || 10} and fewer than ${int(+st.lowPlayerLoads || 2500)} player loads in the window (OVP supply, detected domain). Change it in Partners & settings.`},
+    h("span", null, h(E.Toggle, {label:`Hide low-volume domains (${int(n)})`, checked:S.hideLow, onChange:v => { S.hideLow = v; render(); }})));
 }
 function AccountFilterBar(){
   const accts = accountList();
   return h(E.FilterBar, {date:false, defs:[{key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accts}],
     filters: S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : [],
-    onChange: f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; render(); }});
+    onChange: f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; render(); }}, LowToggle());
 }
 function accountList(){
   if (S._acctList && S._acctList.run === S.run) return S._acctList.list;
@@ -681,10 +735,10 @@ function ChangeLog(comp){
     if (!prev) return h(E.CollapsibleCard, {key:p.id, title:p.name, value:"Not in the previous run"});
     const ch = [];
     for (const r of comp[p.id].rows) {
-      if (!accountMatch(r)) continue;
+      if (!visible(r)) continue;
       const pv = prev[r.d]; if (!pv) continue;
       const [pa,,pc,pf] = pv.split("|");
-      if (r.fl && r.fl !== pf && (r.fl.startsWith("S") || r.fl === "RNC" || r.fl === "RV")) ch.push([r, "New flag", FL[r.fl][0], FL[r.fl][1]]);
+      if (r.fl && r.fl !== pf && ["RNC","DISC","NOADS","SNI","RV"].includes(r.fl)) ch.push([r, "New action", FL[r.fl][0], FL[r.fl][1]]);
       const okNow = r.ads==="Y"||r.ads==="YI", okPrev = pa==="Y"||pa==="YI";
       if (okPrev && !okNow && r.ads !== "?") ch.push([r, "Lost a core line", ADS[r.ads][0], "error"]);
       if (!okPrev && okNow && pa !== "?") ch.push([r, "Line added", "Line found", "success"]);
@@ -692,8 +746,8 @@ function ChangeLog(comp){
       if (pc !== "N" && r.cn === "N") ch.push([r, "Disconnected", "No requests", "warning"]);
     }
     const cnt = k => ch.filter(x => x[1] === k).length;
-    const summary = `${cnt("New flag")} new flags · ${cnt("Lost a core line")} lost a line · ${cnt("Newly connected")} connected · ${cnt("Disconnected")} disconnected`;
-    return h(E.CollapsibleCard, {key:p.id, title:p.name, value:summary, defaultOpen: cnt("New flag") + cnt("Lost a core line") > 0},
+    const summary = `${cnt("New action")} new actions · ${cnt("Lost a core line")} lost a line · ${cnt("Newly connected")} connected · ${cnt("Disconnected")} disconnected`;
+    return h(E.CollapsibleCard, {key:p.id, title:p.name, value:summary, defaultOpen: cnt("New action") + cnt("Lost a core line") > 0},
       ch.length ? h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:ch.sort((a,b)=>b[0].net-a[0].net).slice(0,200).map(([r,k,t,st], i) => ({id:i, d:r.d, acct:r.acct, k, t, st, net:r.net})),
         onRowClick: row => { S.drawer = {d:row.d, pid:p.id}; render(); },
         columns:[{key:"d", label:"Domain"}, {key:"acct", label:"Account", maxWidth:220}, {key:"k", label:"Change"}, {key:"t", label:"Now", render:r => h(E.StatusText, {status:r.st||undefined}, r.t)}, {key:"net", label:"Network revenue", numeric:true, render:r => money(r.net)}]})
@@ -730,7 +784,7 @@ function PartnerView(p){
   const comp = computed(); const c = comp[p.id];
   const fs = S.filters[p.id] || [];
   const filtersWithAcct = (S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : []).concat(fs.filter(f => f.key !== "account"));
-  let rows = c.rows.filter(r => accountMatch(r) && passFilters(r, fs, S.search[p.id]));
+  let rows = c.rows.filter(r => visible(r) && passFilters(r, fs, S.search[p.id]));
   const s = summarize(rows);
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
@@ -739,10 +793,12 @@ function PartnerView(p){
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
     {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
+    {key:"resp", label:"Ad responses", numeric:true, sortable:true, sortValue:r => r.resp || 0, render:r => r.resp == null ? "--" : int(r.resp)},
     {key:"im", label:"Impressions", numeric:true, sortable:true, render:r => int(r.im)},
     {key:"rev", label:"Partner revenue", numeric:true, sortable:true, render:r => money(r.rev)},
     {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
-    {key:"fl", label:"Flag", sortable:true, sortValue:r => r.fl ? FL[r.fl][0] : "", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl) : "--")}
+    {key:"pl", label:"Player loads", numeric:true, sortable:true, sortValue:r => r.pl || 0, render:r => r.pl == null ? "--" : int(r.pl)},
+    {key:"fl", label:"Action", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")}
   ];
   let tableRows = rows;
   if (S.groupBy) {
@@ -751,7 +807,7 @@ function PartnerView(p){
     tableRows = [];
     for (const [g, rs] of [...groups.entries()].sort((a,b) => b[1].reduce((x,r)=>x+r.net,0) - a[1].reduce((x,r)=>x+r.net,0))) {
       const gs = summarize(rs); rs.sort((a,b)=>b.net-a.net);
-      tableRows.push({id:"g:"+g, group:true, highlight:true, d:`${g} (${rs.length})`, acct:"", adsTxt:`${gs.adsYes} Yes`, apTxt:`${gs.approved} OK`, cnTxt:`${gs.L} Live`, rq:gs.rq, im:gs.im, rev:gs.rev, net:gs.net, flTxt: gs.sendAny ? `${gs.sendAny} sending without` : (gs.RNC ? `${gs.RNC} ready` : "--")});
+      tableRows.push({id:"g:"+g, group:true, highlight:true, d:`${g} (${rs.length})`, acct:"", adsTxt:`${gs.adsYes} Yes`, apTxt:`${gs.approved} OK`, cnTxt:`${gs.L} Live`, rq:gs.rq, resp:gs.resp, im:gs.im, rev:gs.rev, net:gs.net, pl:gs.pl, flTxt: gs.actionable ? `${gs.actionable} to act on` : "--"});
       tableRows.push(...rs);
     }
   }
@@ -761,11 +817,12 @@ function PartnerView(p){
       defs:partnerDefs(p, c.rows), filters:filtersWithAcct,
       onChange:f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; S.filters[p.id] = f.filter(x => x.key !== "account"); render(); }},
       h(E.Toggle, {label:"Group by account", checked:S.groupBy, onChange:v => { S.groupBy = v; render(); }}),
+      LowToggle(),
       h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!rows.length || !S.downloads, title:"Export the domains this list shows, with the filters applied", onClick:()=>exportRows(p, rows, filterLabel(p.id))}, `Export list (${int(rows.length)})`)),
     h(E.Table, {key:"t-"+p.id+(S.groupBy?"-g":""), caption:p.name + " domains", rows:tableRows, columns:cols, minWidth:1200, density:"compact", stickyHeader:true, maxHeight:"70vh",
       defaultSort: S.groupBy ? undefined : {key:"net", dir:"desc"}, manualSort:S.groupBy, pageSize:S.groupBy ? undefined : 100,
       onRowClick: r => { if (r.group) { S.accounts = [r.d.replace(/ \(\d+\)$/,"")]; S.groupBy = false; render(); } else { S.drawer = {d:r.d, pid:p.id}; render(); } },
-      totals:{rq:int(s.rq), im:int(s.im), rev:money(s.rev), net:money(s.net), ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.sendAny)} sending`},
+      totals:{rq:int(s.rq), resp:int(s.resp), im:int(s.im), rev:money(s.rev), net:money(s.net), pl:S.parts.supply ? int(s.pl) : "--", ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.actionable)} to act on`},
       totalsLabel:`All ${int(rows.length)}`, empty}),
     SourcesNote(p, c));
 }
@@ -787,16 +844,16 @@ function SourcesNote(p, c){
 function AccountsView(){
   const comp = computed(); const ps = partners(); const doms = domainRows();
   const acc = new Map();
-  doms.forEach((r, i) => { for (const [a, v] of r.accts) { if (!acc.has(a)) acc.set(a, {id:a, a, idx:[], net:0}); const o = acc.get(a); o.idx.push(i); o.net += v; } });
+  doms.forEach((r, i) => { if (S.hideLow && S.parts.supply && r.low) return; for (const [a, v] of r.accts) { if (!acc.has(a)) acc.set(a, {id:a, a, idx:[], net:0, pl:0}); const o = acc.get(a); o.idx.push(i); o.net += v; o.pl += r.pl || 0; } });
   const q = S.acctQ.toLowerCase();
   const list = [...acc.values()].filter(o => !q || o.a.toLowerCase().includes(q));
-  for (const o of list) for (const p of ps) { const rows = o.idx.map(i => comp[p.id].rows[i]); o["na_"+p.id] = rows.filter(r=>!(r.ads==="Y"||r.ads==="YI")).length; o["s_"+p.id] = rows.filter(r=>r.fl.startsWith("S") || r.fl === "RV").length; o["l_"+p.id] = rows.filter(r=>r.cn==="L").length; }
-  const cols = [{key:"a", label:"Account", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.accounts = [o.a]; go("p-" + ps[0].id); }}, o.a)}, {key:"n", label:"Domains", numeric:true, sortable:true, sortValue:o=>o.idx.length, render:o => int(o.idx.length)}, {key:"net", label:"Network revenue", numeric:true, sortable:true, render:o => money(o.net)}];
+  for (const o of list) for (const p of ps) { const rows = o.idx.map(i => comp[p.id].rows[i]); o["na_"+p.id] = rows.filter(r=>!(r.ads==="Y"||r.ads==="YI")).length; o["s_"+p.id] = rows.filter(r=>["RNC","DISC","NOADS","SNI","RV"].includes(r.fl)).length; o["l_"+p.id] = rows.filter(r=>r.cn==="L").length; }
+  const cols = [{key:"a", label:"Account", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.accounts = [o.a]; go("p-" + ps[0].id); }}, o.a)}, {key:"n", label:"Domains", numeric:true, sortable:true, sortValue:o=>o.idx.length, render:o => int(o.idx.length)}, {key:"net", label:"Network revenue", numeric:true, sortable:true, render:o => money(o.net)}, {key:"pl", label:"Player loads", numeric:true, sortable:true, render:o => S.parts.supply ? int(o.pl) : "--"}];
   for (const p of ps) cols.push({key:"na_"+p.id, label:p.name, sortable:true, render:o => h(E.Stack, {direction:"row", gap:200, align:"center"},
-    h(E.Tooltip, {text:`${o["na_"+p.id]} domains missing the ${p.name} line · ${o["l_"+p.id]} live · ${o["s_"+p.id]} sending without ads.txt/approval or needing review`}, h("span", {tabIndex:0}, h(E.StatusText, {status: o["s_"+p.id] ? "error" : o["na_"+p.id] ? "warning" : "success"}, `${o["na_"+p.id]} missing · ${o["l_"+p.id]} live${o["s_"+p.id] ? " · " + o["s_"+p.id] + " sending" : ""}`))))});
+    h(E.Tooltip, {text:`${o["na_"+p.id]} domains missing the ${p.name} line · ${o["l_"+p.id]} live · ${o["s_"+p.id]} action items`}, h("span", {tabIndex:0}, h(E.StatusText, {status: o["s_"+p.id] ? "error" : o["na_"+p.id] ? "warning" : "success"}, `${o["na_"+p.id]} missing · ${o["l_"+p.id]} live${o["s_"+p.id] ? " · " + o["s_"+p.id] + " to act on" : ""}`))))});
   return h(E.Stack, {direction:"column", gap:500},
-    h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Find an account", searchValue:S.acctQ, onSearch:e => { S.acctQ = e && e.target ? e.target.value : ""; render(); }}),
-    Txt("muted", "Click an account to filter every partner tab to its domains. A domain served under several accounts counts under each. Per partner: domains missing the line · live · sending without ads.txt or approval."),
+    h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Find an account", searchValue:S.acctQ, onSearch:e => { S.acctQ = e && e.target ? e.target.value : ""; render(); }}, LowToggle()),
+    Txt("muted", "Click an account to filter every partner tab to its domains. A domain served under several accounts counts under each. Per partner: domains missing the line · live · action items."),
     h(E.Table, {rows:list, columns:cols, minWidth:1400, density:"compact", defaultSort:{key:"net", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh", caption:"Accounts"}));
 }
 
@@ -899,8 +956,10 @@ function ConfigView(){
     h(E.SettingsSection, {title:"Run settings"},
       h(E.SettingsGroup, {title:"Window and exclusions"},
         h(E.SettingRow, {label:"Window (last N full days, UTC)"}, h(E.TextField, {type:"number", defaultValue:String(daysRef.v), width:120, onChange:e => { daysRef.v = e.target.value; S._days = e.target.value; }})),
+        h(E.SettingRow, {label:"Low volume: Network revenue under ($)", hint:"A domain is low volume when both thresholds are under: revenue from the demand report and player loads from the supply report"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.lowRevenue ?? 10), width:120, onChange:e => { S._lowRev = e.target.value; }})),
+        h(E.SettingRow, {label:"Low volume: player loads under"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.lowPlayerLoads ?? 2500), width:120, onChange:e => { S._lowPl = e.target.value; }})),
         h(E.SettingRow, {label:"Domain exclude list", hint:"One pattern per line, * is a wildcard (e.g. *.translate.goog)", stacked:true}, h(E.TextArea, {defaultValue:exRef.v, rows:4, onChange:e => { S._excl = e.target.value; }})),
-        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings(S._days ?? daysRef.v, String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean))}, "Save run settings"))),
+        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings(S._days ?? daysRef.v, String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean), S._lowRev ?? S.settings.lowRevenue ?? 10, S._lowPl ?? S.settings.lowPlayerLoads ?? 2500)}, "Save run settings"))),
       h(E.Alert, {status:"info"}, "Daily refresh runs at 06:47 Asia/Jerusalem and the weekly digest on Mondays at 08:13, as Claude scheduled tasks on Ben's machine. Run now uses the same pipeline.")));
 }
 
@@ -915,7 +974,7 @@ function DomainDrawer(){
     h(E.Stack, {direction:"column", gap:500},
       !crawl.crawled.has(d) && crawl.ok ? h(E.Alert, {status:"warning"}, "This domain isn't crawled yet. Add it to CrawlEX to check its ads.txt.") : null,
       crawl.error[d] ? h(E.Alert, {status:"error", title:"ads.txt unreadable"}, crawl.error[d]) : null,
-      h(E.KeyValueList, {rows:dr.accts.map(([a,v]) => ({label:a, value:money(v)})), footer:{label:"Network revenue", value:money(dr.net), tone:"highlight"}}),
+      h(E.KeyValueList, {rows:dr.accts.map(([a,v]) => ({label:a, value:money(v)})).concat(dr.pl != null ? [{label:"Player loads (OVP supply)", value:int(dr.pl)}] : []).concat(dr.low ? [{label:"Low volume", value:"Under the revenue and player-load thresholds", tag:"Low", tagStatus:"info"}] : []), footer:{label:"Network revenue", value:money(dr.net), tone:"highlight"}}),
       order.map(id => {
         const c = comp[id], r = c.rows[dr.i !== undefined ? dr.i : c.rows.findIndex(x=>x.d===d)] || c.rows.find(x => x.d === d), p = c.p;
         const lineRows = c.lines.map(l => {
@@ -936,7 +995,7 @@ function DomainDrawer(){
               tip ? {label:"Approval detail", value:tip} : null,
               {label:"Approval source", value:sourceText(p)},
               {label:"Connection", value:h(E.StatusText, {status:CN[r.cn][1]||undefined}, CN[r.cn][0])},
-              {label:"Ad requests / impressions", value:`${int(r.rq)} / ${int(r.im)}`},
+              {label:"Ad requests / responses / impressions", value:`${int(r.rq)} / ${r.resp == null ? "--" : int(r.resp)} / ${int(r.im)}`},
               {label:"Partner revenue", value:money(r.rev)}].filter(Boolean)})));
       })));
 }
