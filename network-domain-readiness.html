@@ -124,6 +124,8 @@ function fmtWindow(w){
 function daysAgo(iso){ return Math.floor((Date.now() - new Date(iso).getTime())/86400000); }
 function toast(title, status){ S.toast = {title, status:status||"success", t:Date.now()}; render(); const t = S.toast.t; setTimeout(()=>{ if (S.toast && S.toast.t === t) { S.toast = null; render(); } }, status === "error" ? 9000 : 5000); }
 function payloadOf(res){ let p = res && res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch {} } if (p && typeof p === "object" && p.content && !p.data && !p.values && !p.rows && !p.lines) { const c = p.content; if (typeof c === "string") { try { return JSON.parse(c); } catch {} } } return p; }
+/* OVP reports come back as a bare array, or as {data:[...], total} when includeTotal is set. */
+function reportRows(x){ return Array.isArray(x) ? x : (x && Array.isArray(x.data) ? x.data : (x && Array.isArray(x.rows) ? x.rows : [])); }
 function slug(s){ return String(s).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40) || "p"; }
 function partners(){ return (S.config && S.config.partners) || []; }
 
@@ -249,7 +251,7 @@ async function boot(){
   db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
   db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
     clearTimeout(timer); S.loadErr = null; S.runsLoaded = true;
-    S.runs = snap.docs.map(d => d.data());
+    S.runs = snap.docs.map(d => d.data()).filter(r => (r.domainCount || 0) > 0); // skip empty/failed runs
     const latest = S.runs[0];
     if (latest && (!S.run || S.run.id !== latest.id || (latest.parts||[]).length !== (S.run.parts||[]).length)) await loadRun(latest);
     else render();
@@ -402,11 +404,12 @@ async function runPipeline(){
     log("OVP: Network domains by account");
     const dom = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected","accountName"], metrics:["revenue"], filters:filt({})}});
     const acc = new Map();
-    for (const r of (dom.data||[])) { const d = norm(r.domainDetected); if (!d || d === "-") continue; if (!acc.has(d)) acc.set(d, new Map()); const m = acc.get(d); const a = (r.accountName||"-").trim()||"-"; m.set(a, (m.get(a)||0) + (r.revenue||0)); }
+    for (const r of reportRows(dom)) { const d = norm(r.domainDetected); if (!d || d === "-") continue; if (!acc.has(d)) acc.set(d, new Map()); const m = acc.get(d); const a = (r.accountName||"-").trim()||"-"; m.set(a, (m.get(a)||0) + (r.revenue||0)); }
     const rows = [...acc.entries()].map(([d,m]) => { let a = [...m.entries()].sort((x,y)=>y[1]-x[1]); if (a.length > 1) { const f = a.filter(x=>x[0]!=="-"); if (f.length) a = f; } return [d, a.map(([k,v])=>[k, Math.round(v*1e4)/1e4])]; });
     rows.sort((x,y) => y[1].reduce((s,a)=>s+a[1],0) - x[1].reduce((s,a)=>s+a[1],0));
     const domset = new Set(rows.map(r=>r[0]));
     const netRev = Math.round(rows.reduce((s,r)=>s+r[1].reduce((t,a)=>t+a[1],0),0)*100)/100;
+    if (!rows.length) throw new Error("OVP returned no Network domains for this window. Nothing was saved.");
     log(`  ${int(rows.length)} domains, ${money(netRev)}`);
     const conn = {};
     for (const p of ps) {
@@ -415,7 +418,7 @@ async function runPipeline(){
         const extra = {demandPartner:p.demandPartner}; if (p.demandType && p.demandType.length) extra.demandType = p.demandType;
         const rep = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected"], metrics:["adRequest","adResponse","impressions","revenue"], filters:filt(extra)}});
         const c = {};
-        for (const r of (rep.data||[])) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; v[3] += r.adResponse||0; }
+        for (const r of reportRows(rep)) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; v[3] += r.adResponse||0; }
         for (const v of Object.values(c)) v[2] = Math.round(v[2]*1e4)/1e4;
         conn[p.id] = c; sources["ovp_"+p.id] = {ok:true};
       } catch (e) { sources["ovp_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
@@ -424,7 +427,7 @@ async function runPipeline(){
     try {
       log("OVP: player loads by detected domain (supply)");
       const sup = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"supply", body:{dimensions:["domainDetected"], metrics:["playerLoad"], filters:{startDate:w.start+" 00:00:00", endDate:w.end+" 23:59:59", timezone:"UTC"}}});
-      const pl = {}; for (const r of (sup.data||[])) { const d = norm(r.domainDetected); if (domset.has(d)) pl[d] = (pl[d]||0) + (r.playerLoad||0); }
+      const pl = {}; for (const r of reportRows(sup)) { const d = norm(r.domainDetected); if (domset.has(d)) pl[d] = (pl[d]||0) + (r.playerLoad||0); }
       supplyPart = {rows:pl}; sources.ovp_supply = {ok:true};
     } catch (e) { sources.ovp_supply = {ok:false, msg:mcpMsg(e)}; log(`  Supply report failed: ${mcpMsg(e)}`); }
     const linesBySsp = {}; let sspNames = [], crawlPart = null;
