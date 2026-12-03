@@ -19,6 +19,11 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-main{flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
 @media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
 .ndr-mobile-nav{display:none}
+/* Partner cards: equal height, revenue footer pinned to the bottom */
+.ndr-pcard{display:flex;flex-direction:column;min-width:0}
+.ndr-pcard > .ex-card{flex:1}
+.ndr-pcard .ex-kv{display:flex;flex-direction:column;flex:1}
+.ndr-pcard .ex-kv__foot{margin-top:auto}
 @media (max-width:760px){.ndr-mobile-nav{display:block}}
 </style>
 <div id="app"></div>
@@ -685,7 +690,8 @@ function OverviewView(){
   if (S.parts.supply) actCols.push({key:"pl", label:"Player loads", numeric:true, render:r => int(r.pl)});
   const cards = all.map(([p, s]) => {
     const c = comp[p.id]; const mode = p.approval.mode;
-    const acts = ACTIONS.filter(x => s.fl[x.code] || ["RNC","NOADS","SNI"].includes(x.code) || (x.code === "DISC" && mode !== "not_required"));
+    /* Same rows on every card so cards line up; "--" where an action can't apply to this partner. */
+    const applies = x => !((x.code === "DISC" || x.code === "KEEP") && mode === "not_required") && !(x.code === "RV" && mode !== "statuscode");
     const rows = [
       {label:"Domains", value:link(p.id, s.domains)},
       {label:"Ads.txt = Yes", value:link(p.id, s.adsYes, "ads", ["Yes","Yes - invalid format"])},
@@ -694,14 +700,14 @@ function OverviewView(){
       {label:"Responses, no imps", value:link(p.id, s.RS + s.R, "cn", ["Responses, no imps","Requests, no imps"])},
       {label:"Requests, no responses", value:link(p.id, s.RQ, "cn", ["Requests, no responses"])},
       {label:"Not connected", value:link(p.id, s.N, "cn", ["Not connected"])},
-      ...acts.map(x => Object.assign({label:x.title, value:link(p.id, s.fl[x.code], "fl", [FL[x.code][0]])},
+      ...ACTIONS.filter(x => x.code !== "RV" || all.some(([q]) => q.approval.mode === "statuscode")).map(x => !applies(x) ? {label:x.title, value:h("span", {style:{color:"var(--text-muted)"}}, "--")} : Object.assign({label:x.title, value:link(p.id, s.fl[x.code], "fl", [FL[x.code][0]])},
         s.fl[x.code] && x.tone !== "info" ? {tag: x.code === "RNC" ? "Quick fix" : x.code === "DISC" ? "Disconnect" : "Act", tagStatus: x.tone === "error" ? "error" : "warning"} : {}))
     ];
-    return h(E.Card, {key:p.id, title:p.name},
-      h(E.Stack, {direction:"column", gap:300},
+    return h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {title:p.name, style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
+      h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         !c.hasConn ? h(E.Alert, {status:"warning"}, "No connection report for this partner in the latest run. Run now to fetch it.") : null,
         !c.hasAppr ? h(E.Alert, {status:"warning", action:"Open approval sources", onAction:()=>go("approvals")}, "No approval source loaded yet.") : null,
-        h(E.KeyValueList, {rows, footer:{label:"Partner revenue", value:money(s.rev), tone:"highlight"}})));
+        h(E.KeyValueList, {rows, footer:{label:"Partner revenue", value:money(s.rev), tone:"highlight"}}))));
   });
   return h(E.Stack, {direction:"column", gap:500},
     AccountFilterBar(),
