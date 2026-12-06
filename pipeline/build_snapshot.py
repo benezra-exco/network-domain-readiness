@@ -292,6 +292,32 @@ def main():
                 m = dict(doc.get("map", {}))
         appr_maps[p["id"]] = m
 
+    # 5b. New domains: Network requests in the last 30 days and none in the 30 days before
+    part_newdoms = None
+    if os.path.exists(os.path.join(R, "new_last30.json")) and os.path.exists(os.path.join(R, "new_prev30.json")):
+        seen = {norm(r.get("domainDetected")) for r in data_rows(load(os.path.join(R, "new_prev30.json"))) if (r.get("adRequest") or 0) > 0}
+        agg = {}
+        for r in data_rows(load(os.path.join(R, "new_last30.json"))):
+            d = norm(r.get("domainDetected"))
+            if d in ("", "-") or d in seen:
+                continue
+            o = agg.setdefault(d, {"req": 0, "rev": 0.0, "acc": collections.Counter()})
+            o["req"] += r.get("adRequest") or 0
+            o["rev"] += r.get("revenue") or 0
+            o["acc"][(r.get("accountName") or "-").strip() or "-"] += r.get("revenue") or 0
+        first = {}
+        for f in sorted(glob.glob(os.path.join(R, "new_dates_*.json"))):
+            for r in data_rows(load(f)):
+                if (r.get("adRequest") or 0) > 0:
+                    d = norm(r.get("domainDetected"))
+                    if d not in first or r["date"] < first[d]:
+                        first[d] = r["date"]
+        nw = settings.get("_newWindow") or {}
+        part_newdoms = {"window": nw.get("window", {}), "prevWindow": nw.get("prevWindow", {}),
+                        "rows": sorted([[d, o["req"], round(o["rev"], 2), [[k, round(v, 2)] for k, v in o["acc"].most_common()], first.get(d, "")]
+                                        for d, o in agg.items() if o["req"] > 0], key=lambda x: -x[2])}
+        sources["ovp_new"] = {"ok": True}
+
     # 6. Status per partner per domain
     def excluded(d):
         return any(fnmatch.fnmatch(d, pat) for pat in exclude)
@@ -346,7 +372,7 @@ def main():
         "networkRevenue": net_rev,
         "domainCount": len(rows),
         "summary": summary,
-        "parts": ["domains"] + (["supply"] if part_supply else []) + (["crawl"] if crawl_ok else []) + [f"status_{p['id']}" for p in partners] + [f"conn_{p['id']}" for p in partners] + [f"appr_{k}" for k in part_appr],
+        "parts": ["domains"] + (["supply"] if part_supply else []) + (["newdoms"] if part_newdoms else []) + (["crawl"] if crawl_ok else []) + [f"status_{p['id']}" for p in partners] + [f"conn_{p['id']}" for p in partners] + [f"appr_{k}" for k in part_appr],
     }
 
     def dump(name, obj):
@@ -357,6 +383,8 @@ def main():
     dump("part_domains.json", {"rows": rows})
     if part_supply:
         dump("part_supply.json", part_supply)
+    if part_newdoms:
+        dump("part_newdoms.json", part_newdoms)
     if crawl_ok:
         dump("part_crawl.json", part_crawl)
     for pid, st in status.items():
