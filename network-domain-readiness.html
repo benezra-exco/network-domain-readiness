@@ -19,6 +19,11 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-main{flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
 @media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
 .ndr-mobile-nav{display:none}
+/* SpecList rows: long values wrap under their own column instead of running over the label */
+.ex-spec__row{padding-block:var(--space-200)}
+.ex-spec__label{flex:0 1 45%;overflow-wrap:anywhere}
+.ex-spec__val{flex:1 1 55%;min-width:0;white-space:normal;text-align:right;overflow-wrap:anywhere}
+.ex-spec__val > *{justify-content:flex-end}
 /* Partner cards: equal height, revenue footer pinned to the bottom */
 .ndr-pcard{display:flex;flex-direction:column;min-width:0}
 .ndr-pcard > .ex-card{flex:1}
@@ -719,7 +724,7 @@ async function backupAllToGda(){
 function IgnoreModal(){
   const dlg = S.ignoreDlg; const p = partners().find(x => x.id === dlg.pid);
   const ops = [...new Set(dlg.rows.map(r => OPP[r.opv].title))];
-  return h(E.Modal, {open:true, title:`Ignore ${dlg.rows.length} ${dlg.rows.length === 1 ? "opportunity" : "opportunities"}`, subtitle:`${p.name} · ${ops.join(", ")}`, onClose:()=>{ S.ignoreDlg = null; render(); },
+  return h(E.Modal, {open:true, fixed:true, title:`Ignore ${dlg.rows.length} ${dlg.rows.length === 1 ? "opportunity" : "opportunities"}`, subtitle:`${p.name} · ${ops.join(", ")}`, onClose:()=>{ S.ignoreDlg = null; render(); },
     actions:[h(E.Button, {key:"c", variant:"secondary", onClick:()=>{ S.ignoreDlg = null; render(); }}, "Cancel"), h(E.Button, {key:"i", variant:"primary", loading:dlg.busy, onClick:saveIgnore}, "Ignore")]},
     h(E.Stack, {direction:"column", gap:300},
       h(E.Select, {label:"Reason", options:IGNORE_REASONS, value:dlg.reason, onChange:v => { dlg.reason = v; render(); }}),
@@ -833,9 +838,9 @@ function App(){
     S.run ? SourceBadges() : null,
     S.progress.length ? ProgressCard() : null,
     body,
-    S.drawer ? DomainDrawer() : null,
-    S.ignoreDlg ? IgnoreModal() : null,
-    S.toast ? h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}) : null
+    S.drawer ? ReactDOM.createPortal(DomainDrawer(), document.body) : null,
+    S.ignoreDlg ? ReactDOM.createPortal(IgnoreModal(), document.body) : null,
+    S.toast ? ReactDOM.createPortal(h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}), document.body) : null
   ));
 }
 function runLine(){
@@ -1369,11 +1374,14 @@ function DomainDrawer(){
         const tip = apTooltip(id, r);
         return h(E.Card, {key:id, title:p.name},
           h(E.Stack, {direction:"column", gap:300},
-            r.fl ? h("div", null, h(E.Badge, {status:FL[r.fl][1] === "info" ? "info" : FL[r.fl][1]}, FL[r.fl][0])) : null,
+            (() => { const ig = ignoredBy(d, id, r.op); const op = ig ? "" : r.op;
+              if (op) return h("div", null, h(E.Tooltip, {text:`${OPP[op].owner}: ${OPP[op].what}`}, h("span", {tabIndex:0}, h(E.Badge, {status:OPP[op].tone || "info"}, OPP[op].title))));
+              if (ig) return h("div", null, h(E.Badge, {status:"info"}, `Ignored until ${String(ig.expires).slice(0,10)}`));
+              return S.legacy && r.fl ? h("div", null, h(E.Badge, {status:FL[r.fl][1] === "info" ? "info" : FL[r.fl][1]}, FL[r.fl][0])) : null; })(),
             h(E.SpecList, {rows:[...lineRows,
               {label:"Approval", value:h(E.StatusText, {status:AP[r.ap][1]||undefined}, AP[r.ap][0])},
               tip ? {label:"Approval detail", value:tip} : null,
-              {label:"Approval source", value:sourceText(p)},
+              {label:"Approval source", value: isSheet(p.approval.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(p.approval.sheetId)}`, size:"sm"}, `Sheet: ${p.approval.tab}`) : sourceText(p)},
               {label:"Default allow list", value:allowLinks(p, "sm")},
               wlOf(d, id) ? {label:"Allow list", value:`Marked as added by ${wlOf(d, id).byName || "someone"}, ${fmtDate(wlOf(d, id).at)}`} : null,
               {label:"Connection", value:h(E.StatusText, {status:CN[r.cn][1]||undefined}, CN[r.cn][0])},
