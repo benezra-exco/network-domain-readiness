@@ -94,14 +94,15 @@ const ACTIONS = [
 const AP_OK = new Set(["A","NR","NRJ","NCD"]);
 /* Opportunities and optimization (Daria's plan). One bucket per domain-partner pair at most.
    title, section, tag on the card, owner, what to do. */
+const oppHelp = k => OPP[k].owner ? `${OPP[k].owner}: ${OPP[k].what}` : OPP[k].what;
 const OPP = {
   OP_ADS:{title:"Missing ads.txt", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team", what:"Live on the network, the partner isn't sending, and its ads.txt line is missing (approved or not submitted). Push the line to AdOps."},
   OP_APPR:{title:"Missing approval", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Ads.txt line is in, but the domain was never submitted. Submit it to the partner for approval."},
-  OP_CONN:{title:"Missing connection", sec:"opp", tag:"Quick fix", tone:"warning", owner:"IN team (AdopsMind)", what:"Ads.txt line is in and the domain is approved, but the partner gets no requests. Send to the IN team to connect."},
+  OP_CONN:{title:"Missing connection", sec:"opp", tag:"Quick fix", tone:"warning", owner:"", what:"Ads.txt line is in and the domain is approved, but the partner gets no requests. Connect the domain to the partner."},
   OP_REJ:{title:"Rejected, high value", sec:"opp", tag:"", tone:"", owner:"Demand Manager", what:"Rejected by the partner but earns over the threshold on the network. Push the partner for a manual approval where possible."},
   OP_HP:{title:"High potential, 0 imps", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Over the revenue threshold on the network, ads.txt in, approved, sending, but 0 impressions with this partner. Talk to the partner and escalate."},
-  OPT_ADS:{title:"No ads.txt, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"IN team, then Shiran", what:"Sending requests over the threshold with 0 impressions and no ads.txt line. First remove it (IN team), then send to Shiran for the line."},
-  OPT_APPR:{title:"No approval, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"IN team (AdopsMind)", what:"Sending requests over the threshold with 0 impressions, not approved or rejected. Send to the IN team to remove."}
+  OPT_ADS:{title:"No ads.txt, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"", what:"Sending requests over the threshold with 0 impressions and no ads.txt line. First remove it, then send to Shiran for the line."},
+  OPT_APPR:{title:"No approval, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"", what:"Sending requests over the threshold with 0 impressions, not approved or rejected. Remove it."}
 };
 const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","OPT_ADS","OPT_APPR"];
 
@@ -892,7 +893,7 @@ function OverviewView(){
     let ign = 0, rev = 0;
     for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; rev += r.rev; }
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
-    const help = k => `${OPP[k].owner}: ${OPP[k].what}` + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
+    const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
     const row = k => Object.assign({label:OPP[k].title, help:help(k) + (k === "OP_CONN" && inWl ? ` ${inWl} already marked as added to the allow list.` : ""),
       value: k === "OP_CONN" && inWl ? h(E.Stack, {direction:"row", gap:200, align:"center"}, h("span", {style:{color:"var(--text-muted)", fontSize:12}}, `${inWl} in allow list`), link(p.id, cnt[k], k)) : link(p.id, cnt[k], k)},
@@ -917,7 +918,7 @@ function OverviewView(){
       h(E.MetricTile, {label:"Opportunities", value:int(oppTotal)}),
       h(E.MetricTile, {label:"Optimization", value:int(optTotal)})),
     h(E.Grid, {min:300, gap:500}, cards),
-    Txt("muted", "Hover a row's info icon for the owner and what to do. Click a number to open the list, export it or ignore items."));
+    Txt("muted", "Hover a row's info icon for what to do. Click a number to open the list, export it or ignore items."));
 }
 function LegacyOverview(){
   const comp = computed();
@@ -1066,7 +1067,7 @@ function PartnerView(p){
     {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
     {key:"pl", label:"Player loads", numeric:true, sortable:true, sortValue:r => r.pl || 0, render:r => r.pl == null ? "--" : int(r.pl)},
     {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")},
-    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)) : r.ign ? "8" : "9", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:`${OPP[r.opv].owner}: ${OPP[r.opv].what}` + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
+    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)) : r.ign ? "8" : "9", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
   ];
   const hiddenCols = S.legacy ? [] : ["cn", "resp", "fl"];
   let tableRows = rows;
@@ -1087,10 +1088,10 @@ function PartnerView(p){
   const label = filterLabel(p.id);
   const actionCard = opKey ? h(E.Card, {title:`${OPP[opKey].title} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`},
     h(E.Stack, {direction:"column", gap:300},
-      h(E.Text, {variant:"body"}, h("b", null, `${OPP[opKey].owner}: `), OPP[opKey].what),
+      h(E.Text, {variant:"body"}, OPP[opKey].owner ? h("b", null, `${OPP[opKey].owner}: `) : null, OPP[opKey].what),
       (opKey === "OP_CONN" || OPP[opKey].sec === "opt") ? h(E.Stack, {direction:"row", gap:250, align:"center", wrap:true}, h(E.Text, {variant:"strong"}, opKey === "OP_CONN" ? "Add to the default allow list:" : "Remove from the default allow list:"), allowLinks(p, "sm")) : null,
       h(E.Stack, {direction:"row", gap:250, wrap:true},
-        h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!rows.length, onClick:()=>exportRows(p, rows, label)}, `Export for ${OPP[opKey].owner} (.xlsx)`),
+        h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!rows.length, onClick:()=>exportRows(p, rows, label)}, (OPP[opKey].owner ? `Export for ${OPP[opKey].owner}` : "Export list") + " (.xlsx)"),
         h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>exportTxt(p, rows, label)}, "Export .txt"),
         h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>copyDomains(rows)}, "Copy list"),
         opKey === "OP_CONN" ? h(E.Button, {variant:"secondary", size:"sm", disabled:!selRows.length || S.canWrite === false, title:"After you paste the domains into the allow list, mark them so the team knows they were added", onClick:()=>markAllowList(p, selRows, true)}, selRows.length ? `Mark ${selRows.length} as added to allow list` : "Tick rows to mark as added to allow list") : null,
@@ -1148,7 +1149,7 @@ function NewDomainsView(){
     const x = idx[p.id].get(r.d); if (!x) return h(E.Tooltip, {text:"No Network requests in the latest 7-day run window"}, h("span", {tabIndex:0, style:{color:"var(--text-muted)"}}, "--"));
     const m = wlOf(r.d, p.id);
     if (x.rq > 0) return h(E.StatusText, {status: x.im > 0 ? "success" : "warning"}, x.im > 0 ? "Live" : "Requests, 0 imps");
-    if (x.opv) return h(E.Tooltip, {text:`${OPP[x.opv].owner}: ${OPP[x.opv].what}`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[x.opv].tone || "info"}, OPP[x.opv].title + (m ? " · in allow list" : ""))));
+    if (x.opv) return h(E.Tooltip, {text:oppHelp(x.opv)}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[x.opv].tone || "info"}, OPP[x.opv].title + (m ? " · in allow list" : ""))));
     if (x.ign) return h(E.StatusText, {}, "Ignored");
     return h(E.StatusText, {}, `${AP[x.ap][0]}, ${ADS[x.ads][0] === "Yes" ? "ads.txt in" : "no ads.txt"}`);
   };
@@ -1375,7 +1376,7 @@ function DomainDrawer(){
         return h(E.Card, {key:id, title:p.name},
           h(E.Stack, {direction:"column", gap:300},
             (() => { const ig = ignoredBy(d, id, r.op); const op = ig ? "" : r.op;
-              if (op) return h("div", null, h(E.Tooltip, {text:`${OPP[op].owner}: ${OPP[op].what}`}, h("span", {tabIndex:0}, h(E.Badge, {status:OPP[op].tone || "info"}, OPP[op].title))));
+              if (op) return h("div", null, h(E.Tooltip, {text:oppHelp(op)}, h("span", {tabIndex:0}, h(E.Badge, {status:OPP[op].tone || "info"}, OPP[op].title))));
               if (ig) return h("div", null, h(E.Badge, {status:"info"}, `Ignored until ${String(ig.expires).slice(0,10)}`));
               return S.legacy && r.fl ? h("div", null, h(E.Badge, {status:FL[r.fl][1] === "info" ? "info" : FL[r.fl][1]}, FL[r.fl][0])) : null; })(),
             h(E.SpecList, {rows:[...lineRows,

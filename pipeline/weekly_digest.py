@@ -66,7 +66,7 @@ def main():
         for d in new_op[:30]:
             md.append(f"- {d} ({acct.get(d, '')}): {OPP.get(op_of(st[d]), op_of(st[d]))}, ${rev.get(d, 0):,.0f} Network revenue")
         conn = sorted([d for d, s in live.items() if op_of(s) == "OP_CONN"], key=lambda d: -rev.get(d, 0))[:10]
-        md.append("**Top 10 Missing connection (send to IN team)**" + ("" if conn else ": none"))
+        md.append("**Top 10 Missing connection**" + ("" if conn else ": none"))
         for d in conn:
             md.append(f"- {d} ({acct.get(d, '')}): ${rev.get(d, 0):,.0f}")
         md.append("")
