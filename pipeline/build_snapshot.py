@@ -126,6 +126,40 @@ def compute_status(d, p, crawl, conn, appr_map):
 
 ACTIONABLE = ("RNC", "DISC", "NOADS", "SNI", "RV")
 
+OPP_TITLES = {
+    "OP_ADS": "Missing ads.txt", "OP_APPR": "Missing approval", "OP_CONN": "Missing connection",
+    "OP_REJ": "Rejected, high value", "OP_HP": "High potential, 0 imps",
+    "OPT_ADS": "No ads.txt, sending requests", "OPT_APPR": "No approval, sending requests",
+}
+
+
+def opportunity(ads, ap, rq, im, net, t):
+    """Opportunity / optimization bucket. Mirrors opportunity() in the page."""
+    ads_missing = ads in ("N", "NU", "NC")
+    ads_ok = ads in ("Y", "YI")
+    ap_ok = ap in ("A", "NR", "NRJ", "NCD")
+    not_sub = ap in ("NS", "NA")
+    rej = ap in ("R", "F")
+    if rq <= 0:
+        if rej:
+            return "OP_REJ" if net >= t["rej"] else ""
+        if ads_missing and (ap_ok or not_sub):
+            return "OP_ADS"
+        if ads_ok and not_sub:
+            return "OP_APPR"
+        if ads_ok and ap_ok:
+            return "OP_CONN"
+        return ""
+    if im > 0:
+        return ""
+    if rq >= t["opt"] and ads_missing:
+        return "OPT_ADS"
+    if rq >= t["opt"] and not ap_ok:
+        return "OPT_APPR"
+    if ads_ok and ap_ok and net >= t["hp"]:
+        return "OP_HP"
+    return ""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -262,6 +296,9 @@ def main():
     def excluded(d):
         return any(fnmatch.fnmatch(d, pat) for pat in exclude)
 
+    thr = {"rej": float(settings.get("rejectHigh") or 1000), "hp": float(settings.get("highPotential") or 500), "opt": float(settings.get("optMinRequests") or 20000)}
+    low_rev = float(settings.get("lowRevenue") or 10)
+    low_pl = float(settings.get("lowPlayerLoads") or 2500)
     status, summary = {}, {}
     for p in partners:
         st = {}
@@ -271,8 +308,19 @@ def main():
             if excluded(d):
                 continue
             s = compute_status(d, p, crawl, conns[p["id"]], appr_maps[p["id"]])
-            st[d] = s
             ads, apv, cn, fl = s.split("|")
+            net = sum(v for _, v in accts)
+            c4 = conns[p["id"]].get(d, (0, 0, 0, 0))
+            op = opportunity(ads, apv, c4[0], c4[1], net, thr)
+            st[d] = s + "|" + op
+            pl = part_supply["rows"].get(d, 0) if part_supply else None
+            low = part_supply is not None and net < low_rev and pl < low_pl
+            if not low:  # same default view as the page (low-volume domains hidden)
+                cnt["live"] += 1
+                if c4[0] > 0:
+                    cnt["present"] += 1
+                if op:
+                    cnt["op_" + op] += 1
             cnt["domains"] += 1
             cnt["ads_" + ads] += 1
             cnt["ap_" + apv] += 1
@@ -330,14 +378,16 @@ def main():
     digest = {"window": meta["window"], "partners": {}}
     for p in partners:
         st, pv = status[p["id"]], prev.get(p["id"], {})
-        urgent = ("DISC", "NOADS", "SNI", "RV")
-        new_send = [d for d, s in st.items() if s.split("|")[3] in urgent and pv.get(d, "|||").split("|")[3] != s.split("|")[3]]
+        def op_of(x):
+            f = x.split("|")
+            return f[4] if len(f) > 4 else ""
+        new_send = [d for d, s in st.items() if op_of(s) and op_of(pv.get(d, "")) != op_of(s)]
         rnc = sorted([d for d, s in st.items() if s.split("|")[3] == "RNC"], key=lambda d: -top_rev[d])[:10]
         lost = [d for d in top50 if d in st and d in pv and pv[d].split("|")[0] in ("Y", "YI") and st[d].split("|")[0] not in ("Y", "YI")]
         send_ads_rev = round(sum(conns[p["id"]].get(d, (0, 0, 0))[2] for d, s in st.items() if s.split("|")[0] not in ("Y", "YI", "?") and s.split("|")[2] != "N"), 2)
         digest["partners"][p["id"]] = {
             "name": p["name"],
-            "newSending": [{"domain": d, "account": acct[d], "flag": st[d].split("|")[3]} for d in new_send],
+            "newSending": [{"domain": d, "account": acct[d], "opportunity": OPP_TITLES.get(op_of(st[d]), op_of(st[d]))} for d in new_send],
             "readyNotConnectedTop10": [{"domain": d, "account": acct[d], "networkRevenue": round(top_rev[d], 2)} for d in rnc],
             "top50LostLine": lost,
             "sendingWithoutAdsTxtPartnerRevenue": send_ads_rev,
@@ -345,7 +395,7 @@ def main():
         }
     dump("digest.json", digest)
     print(json.dumps({"runId": a.run_id, "domains": len(rows), "networkRevenue": net_rev,
-                      "summary": {k: {x: v[x] for x in ("cn_L", "cn_RS", "cn_RQ", "cn_N", "fl_RNC", "fl_DISC", "fl_NOADS", "fl_SNI", "partnerRevenue") if x in v} for k, v in summary.items()}}, indent=1))
+                      "summary": {k: {x: v[x] for x in ("live", "present", "op_OP_ADS", "op_OP_APPR", "op_OP_CONN", "op_OP_REJ", "op_OP_HP", "op_OPT_ADS", "op_OPT_APPR", "partnerRevenue") if x in v} for k, v in summary.items()}}, indent=1))
 
 
 if __name__ == "__main__":

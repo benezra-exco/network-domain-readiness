@@ -45,7 +45,10 @@ const DEFAULT_PARTNERS = [
   {id:"index",name:"Index Exchange",demandPartner:["Indexexchange"],demandType:[],ssps:["Index oRTB","Index- Prebid"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
 ];
-const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500};
+const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500, rejectHigh:1000, highPotential:500, optMinRequests:20000};
+const GDA = {sheetId:"1MSFnHd49XcH6HXEGHvV4bPEFW7R5Qo_AHfC10IxlcqE", tab:"Ignored Domains - Tool"};
+const GDA_HEADER = ["Key","Domain","Demand partner","Opportunity","Reason","Note","Ignored by","Ignored at","Expires","Status","Updated by","Updated at"];
+const IGNORE_REASONS = ["Google can't be added","Partner doesn't monetize this GEO","Low US traffic","Outstream unit / not relevant","Partner declined","Publisher declined","Already in progress","Other"];
 const MODES = {
   not_required:"Not required",
   upload:"Uploaded file (domain + status)",
@@ -81,6 +84,18 @@ const ACTIONS = [
   {code:"ADSFYI", title:"No ads.txt, monetizing", what:"FYI: line missing but it earns. Lower priority.", tone:"info"}
 ];
 const AP_OK = new Set(["A","NR","NRJ","NCD"]);
+/* Opportunities and optimization (Daria's plan). One bucket per domain-partner pair at most.
+   title, section, tag on the card, owner, what to do. */
+const OPP = {
+  OP_ADS:{title:"Missing ads.txt", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team", what:"Live on the network, the partner isn't sending, and its ads.txt line is missing (approved or not submitted). Push the line to AdOps."},
+  OP_APPR:{title:"Missing approval", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Ads.txt line is in, but the domain was never submitted. Submit it to the partner for approval."},
+  OP_CONN:{title:"Missing connection", sec:"opp", tag:"Quick fix", tone:"warning", owner:"IN team (AdopsMind)", what:"Ads.txt line is in and the domain is approved, but the partner gets no requests. Send to the IN team to connect."},
+  OP_REJ:{title:"Rejected, high value", sec:"opp", tag:"", tone:"", owner:"Demand Manager", what:"Rejected by the partner but earns over the threshold on the network. Push the partner for a manual approval where possible."},
+  OP_HP:{title:"High potential, 0 imps", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Over the revenue threshold on the network, ads.txt in, approved, sending, but 0 impressions with this partner. Talk to the partner and escalate."},
+  OPT_ADS:{title:"No ads.txt, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"IN team, then Shiran", what:"Sending requests over the threshold with 0 impressions and no ads.txt line. First remove it (IN team), then send to Shiran for the line."},
+  OPT_APPR:{title:"No approval, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"IN team (AdopsMind)", what:"Sending requests over the threshold with 0 impressions, not approved or rejected. Send to the IN team to remove."}
+};
+const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","OPT_ADS","OPT_APPR"];
 
 /* ============================ state ============================ */
 const S = {
@@ -88,7 +103,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true,
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, sel:{}, ignoreDlg:null, legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
@@ -180,6 +195,38 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (im === 0) fl = "SNI";
   return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk};
 }
+function thresholds(){ const s = S.settings; return {rej:+s.rejectHigh || 1000, hp:+s.highPotential || 500, opt:+s.optMinRequests || 20000}; }
+/* Mirrors opportunity() in pipeline/build_snapshot.py */
+function opportunity(r, t){
+  const adsMissing = r.ads === "N" || r.ads === "NU" || r.ads === "NC";
+  const apOk = AP_OK.has(r.ap), notSub = r.ap === "NS" || r.ap === "NA", rej = r.ap === "R" || r.ap === "F";
+  if (r.rq <= 0) {
+    if (rej) return r.net >= t.rej ? "OP_REJ" : "";
+    if (adsMissing && (apOk || notSub)) return "OP_ADS";
+    if (r.adsOk && notSub) return "OP_APPR";
+    if (r.adsOk && apOk) return "OP_CONN";
+    return "";
+  }
+  if (r.im > 0) return "";
+  if (r.rq >= t.opt && adsMissing) return "OPT_ADS";
+  if (r.rq >= t.opt && !apOk) return "OPT_APPR";
+  if (r.adsOk && apOk && r.net >= t.hp) return "OP_HP";
+  return "";
+}
+function quarterEnd(d){ d = d || new Date(); const q = Math.floor(d.getMonth()/3); return new Date(d.getFullYear(), q*3+3, 0, 23, 59, 59).toISOString(); }
+function ignoreActive(x){ return x.status === "active" && (!x.expires || x.expires >= new Date().toISOString()); }
+function ignoreIndex(){
+  if (S._ignIdx && S._ignIdx.src === S.ignores) return S._ignIdx.map;
+  const map = new Map(); for (const x of S.ignores) if (ignoreActive(x)) map.set(`${x.domain}|${x.partner}|${x.op}`, x);
+  S._ignIdx = {src:S.ignores, map}; return map;
+}
+function ignoredBy(d, pid, op){ if (!op) return null; const m = ignoreIndex(); return m.get(`${d}|${pid}|${op}`) || m.get(`${d}|${pid}|ALL`) || null; }
+/* Rows of one partner with the opportunity bucket (opv) after ignores. */
+function oppRows(pid){
+  const c = computed()[pid]; if (!c) return [];
+  return c.rows.map(r => { const ig = ignoredBy(r.d, pid, r.op); return ig ? Object.assign({}, r, {opv:"", ign:ig}) : (r.opv === r.op ? r : Object.assign({}, r, {opv:r.op, ign:null})); });
+}
+function missingLines(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.lines.filter(l => cr.missing[l] && cr.missing[l].has(d)) : []; }
 function isLow(net, pl){ const s = S.settings; return net < (+s.lowRevenue || 10) && (pl || 0) < (+s.lowPlayerLoads || 2500); }
 function visible(r){ return accountMatch(r) && !(S.hideLow && S.parts.supply && r.low); }
 function domainRows(){
@@ -194,15 +241,15 @@ function domainRows(){
   return rows;
 }
 function computed(){
-  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
+  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads, S.settings.rejectHigh, S.settings.highPotential, S.settings.optMinRequests]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
   if (S._comp && S._comp.key === key) return S._comp.out;
-  const crawl = crawlIndex(), doms = domainRows(), out = {};
+  const crawl = crawlIndex(), doms = domainRows(), out = {}, t = thresholds();
   for (const p of partners()) {
     const conn = (S.parts["conn_"+p.id] || {}).rows;
     const lines = partnerLines(p), amap = partnerApprovalMap(p);
     out[p.id] = {
       p, lines, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
-      rows: doms.map((r, i) => Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)))
+      rows: doms.map((r, i) => { const o = Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)); o.op = opportunity(o, t); o.opv = o.op; return o; })
     };
   }
   S._comp = {key, out};
@@ -254,6 +301,7 @@ async function boot(){
   const timer = setTimeout(()=>{ if (!S.runsLoaded) { S.loadErr = "Storage hasn't answered yet. The data may still be loading."; render(); } }, 10000);
   db.doc("config/partners").onSnapshot(s => { S.config = s.exists ? s.data() : null; S.configSeen = true; subscribeApprovals(); render(); }, e => console.warn(e));
   db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
+  db.collection("ignores").onSnapshot(snap => { S.ignores = snap.docs.map(d => Object.assign({id:d.id}, d.data())); S.ignoresLoaded = true; render(); }, e => console.warn(e));
   db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
     clearTimeout(timer); S.loadErr = null; S.runsLoaded = true;
     S.runs = snap.docs.map(d => d.data()).filter(r => (r.domainCount || 0) > 0); // skip empty/failed runs
@@ -313,8 +361,11 @@ async function savePartners(){
   if (bad) { toast(`Give “${bad.name||"Unnamed"}” a name, an OVP demandPartner and at least one CrawlEX SSP.`, "error"); return; }
   await writeConfig(list);
 }
-async function saveSettings(days, exclude, lowRevenue, lowPlayerLoads){
-  try { await S.db.doc("config/settings").set({windowDays:Math.max(1, Math.min(31, +days || 7)), exclude, lowRevenue:Math.max(0, +lowRevenue || 0), lowPlayerLoads:Math.max(0, +lowPlayerLoads || 0), updatedAt:new Date().toISOString()}); toast("Run settings saved"); } catch (e) { writeErr(e); }
+async function saveSettings(patch){
+  const cur = Object.assign({}, DEFAULT_SETTINGS, S.settings), num = (v, d) => (v === "" || v == null || isNaN(+v)) ? d : Math.max(0, +v);
+  const next = {windowDays:Math.max(1, Math.min(31, num(patch.windowDays, cur.windowDays) || 7)), exclude:patch.exclude ?? cur.exclude ?? [], lowRevenue:num(patch.lowRevenue, cur.lowRevenue), lowPlayerLoads:num(patch.lowPlayerLoads, cur.lowPlayerLoads),
+    rejectHigh:num(patch.rejectHigh, cur.rejectHigh), highPotential:num(patch.highPotential, cur.highPotential), optMinRequests:num(patch.optMinRequests, cur.optMinRequests), updatedAt:new Date().toISOString()};
+  try { await S.db.doc("config/settings").set(next); toast("Run settings saved"); } catch (e) { writeErr(e); }
 }
 async function handleFile(pid, file){
   if (!file) return;
@@ -479,7 +530,7 @@ async function runPipeline(){
     const saved = {run:S.run, parts:S.parts}; S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     const comp = computed();
     for (const p of ps) {
-      const st = {}; for (const r of comp[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}`;
+      const st = {}; for (const r of comp[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}|${r.op}`;
       parts["status_"+p.id] = {status:st};
       const s = summarize(comp[p.id].rows);
       const sendAdsRev = comp[p.id].rows.filter(r => !r.adsOk && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
@@ -519,7 +570,7 @@ async function refreshApprovals(onlyPid){
       const part = await readSheet(p);
       await S.db.doc(`runs/${run.id}/parts/appr_${p.id}`).set(part);
       S.parts["appr_"+p.id] = part; S._comp = null;
-      const st = {}; for (const r of computed()[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}`;
+      const st = {}; for (const r of computed()[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}|${r.op}`;
       await S.db.doc(`runs/${run.id}/parts/status_${p.id}`).set({status:st});
       const parts = [...new Set([...(run.parts||[]), "appr_"+p.id, "status_"+p.id])];
       const sources = Object.assign({}, run.sources, {["gsheet_"+p.id]:{ok:true, refreshedAt:part.readAt}});
@@ -533,18 +584,97 @@ async function refreshApprovals(onlyPid){
   else toast(`Approvals refreshed: ${ok.join(", ")}`);
 }
 
+/* ============================ ignore (tool is the record, GDA tab is the backup) ============================ */
+function ignoreId(d, pid, op){ return `${d}~${pid}~${op}`.replace(/[^A-Za-z0-9_\-.~:@+]/g, "_").slice(0, 190); }
+function openIgnore(p, rows){
+  const list = rows.filter(r => r.opv);
+  if (!list.length) { toast("Select rows that have an open opportunity to ignore.", "error"); return; }
+  S.ignoreDlg = {pid:p.id, rows:list, reason:IGNORE_REASONS[0], note:"", scope:"This opportunity only", busy:false}; render();
+}
+async function gdaCall(tool, input){ return payloadOf(await S.mcp.callTool(GSHEETS, tool, input, {cache:false})); }
+async function gdaEnsureHeader(){
+  const v = await gdaCall("get_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!A1:L1`});
+  if (!v || !v.values || !v.values.length || !String(v.values[0][0]||"").trim()) await gdaCall("update_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!A1:L1`, values:[GDA_HEADER]});
+}
+function gdaRow(x){ return [x.id, x.domain, x.partnerName, x.opTitle, x.reason, x.note || "", x.byName || "", x.at, x.expires.slice(0,10), x.status === "active" ? "Active" : x.status === "restored" ? "Restored" : x.status, x.updatedByName || "", x.updatedAt || ""]; }
+async function gdaAppend(docs){
+  if (!S.mcp || !docs.length) return false;
+  await gdaEnsureHeader();
+  await gdaCall("append_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!A1`, values:docs.map(gdaRow)});
+  return true;
+}
+async function gdaUpdateStatus(x){
+  const v = await gdaCall("get_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!A:A`});
+  const i = ((v && v.values) || []).findIndex(r => r[0] === x.id);
+  if (i < 0) { await gdaAppend([x]); return; }
+  await gdaCall("update_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!J${i+1}:L${i+1}`, values:[[x.status === "restored" ? "Restored" : "Active", x.updatedByName || "", x.updatedAt || ""]]});
+}
+async function saveIgnore(){
+  const dlg = S.ignoreDlg; const p = partners().find(x => x.id === dlg.pid); const all = dlg.scope !== "This opportunity only";
+  if (dlg.reason === "Other" && !dlg.note.trim()) { toast("Add a note when the reason is Other.", "error"); return; }
+  dlg.busy = true; render();
+  const now = new Date().toISOString(), exp = quarterEnd(), docs = [];
+  try {
+    for (const r of dlg.rows) {
+      const op = all ? "ALL" : r.opv;
+      const x = {domain:r.d, partner:p.id, partnerName:p.name, op, opTitle: all ? "All opportunities" : OPP[r.opv].title, reason:dlg.reason, note:dlg.note.trim(),
+        by:S.me || null, byName:S.meName || "", at:now, expires:exp, status:"active", netRevenue:Math.round(r.net*100)/100, runId:S.run.id, gda:false};
+      const id = ignoreId(r.d, p.id, op);
+      await S.db.doc(`ignores/${id}`).set(x); docs.push(Object.assign({id}, x));
+    }
+  } catch (e) { dlg.busy = false; writeErr(e); return; }
+  S.ignoreDlg = null; S.sel[p.id] = []; render();
+  try { if (await gdaAppend(docs)) { for (const d of docs) await S.db.doc(`ignores/${d.id}`).update({gda:true}); toast(`Ignored ${docs.length} until ${exp.slice(0,10)}. Backed up to the GDA tab.`); } }
+  catch (e) { toast(`Ignored ${docs.length}, but the GDA backup failed (${mcpMsg(e)}). Use Back up to GDA on the Ignored page.`, "error"); }
+}
+async function restoreIgnore(x){
+  const upd = {status:"restored", updatedBy:S.me || null, updatedByName:S.meName || "", updatedAt:new Date().toISOString()};
+  try { await S.db.doc(`ignores/${x.id}`).update(upd); } catch (e) { writeErr(e); return; }
+  toast(`${x.domain} is back in ${x.partnerName}'s opportunities`);
+  try { await gdaUpdateStatus(Object.assign({}, x, upd)); } catch (e) { toast("Restored, but the GDA tab wasn't updated (" + mcpMsg(e) + ").", "error"); }
+}
+async function backupAllToGda(){
+  const pending = S.ignores.filter(x => !x.gda);
+  if (!pending.length) { toast("Every ignore is already in the GDA tab."); return; }
+  try { await gdaAppend(pending); for (const d of pending) await S.db.doc(`ignores/${d.id}`).update({gda:true}); toast(`Backed up ${pending.length} to the GDA tab`); }
+  catch (e) { toast("GDA backup failed (" + mcpMsg(e) + ").", "error"); }
+}
+function IgnoreModal(){
+  const dlg = S.ignoreDlg; const p = partners().find(x => x.id === dlg.pid);
+  const ops = [...new Set(dlg.rows.map(r => OPP[r.opv].title))];
+  return h(E.Modal, {open:true, title:`Ignore ${dlg.rows.length} ${dlg.rows.length === 1 ? "opportunity" : "opportunities"}`, subtitle:`${p.name} · ${ops.join(", ")}`, onClose:()=>{ S.ignoreDlg = null; render(); },
+    actions:[h(E.Button, {key:"c", variant:"secondary", onClick:()=>{ S.ignoreDlg = null; render(); }}, "Cancel"), h(E.Button, {key:"i", variant:"primary", loading:dlg.busy, onClick:saveIgnore}, "Ignore")]},
+    h(E.Stack, {direction:"column", gap:300},
+      h(E.Select, {label:"Reason", options:IGNORE_REASONS, value:dlg.reason, onChange:v => { dlg.reason = v; render(); }}),
+      h(E.TextField, {label:"Note (optional)", value:dlg.note, placeholder:"e.g. publisher only allows Google lines", onChange:e => { dlg.note = e.target.value; render(); }}),
+      h(E.Select, {label:"What to ignore", options:["This opportunity only","All opportunities for this partner"], value:dlg.scope, onChange:v => { dlg.scope = v; render(); }}),
+      Txt("muted", `Hidden until ${quarterEnd().slice(0,10)} (end of quarter), then it shows again. Every ignore stays on the Ignored page and is backed up to the GDA tab "${GDA.tab}".`),
+      h(E.Text, {variant:"caption"}, dlg.rows.slice(0,8).map(r => r.d).join(", ") + (dlg.rows.length > 8 ? ` and ${dlg.rows.length - 8} more` : ""))));
+}
+
 /* ============================ export ============================ */
 async function exportRows(p, rows, label){
   if (!S.downloads || typeof XLSX === "undefined") return;
-  const aoa = [["Domain","Account","Ads","Approval","Approval detail","Connection","Ad Requests","Ad Responses","Impressions","Partner Revenue","Network Revenue","Player Loads","Action"]];
-  for (const r of rows) aoa.push([r.d, r.acct, ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), CN[r.cn][0], r.rq, r.resp ?? "", r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? "", r.fl ? FL[r.fl][0] : ""]);
+  const aoa = [["Domain","Account","Opportunity","Owner","Missing ads.txt line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
+  for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, o ? o.title : (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? ""]); }
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{wch:32},{wch:26},{wch:22},{wch:16},{wch:40},{wch:20},{wch:13},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13},{wch:30}];
+  ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13}];
   XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Partner",p.name],["Filters",label||"None"],["Rows",rows.length],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt]]), "Filters");
-  const safe = s => String(s).replace(/[^A-Za-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,60);
-  try { const r = await S.downloads.save({filename:`${safe(p.name)}_${safe(label||"all")}_${S.run.window.end}.xlsx`, data:new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"}))}); if (r && r.status === "saved") toast(`Exported ${int(rows.length)} domains`); }
+  await saveFile(`${safeName(p.name)}_${safeName(label||"all")}_${S.run.window.end}.xlsx`, new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"})), rows.length);
+}
+function safeName(x){ return String(x).replace(/[^A-Za-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,60); }
+async function saveFile(filename, data, n){
+  if (!S.downloads) { toast("Downloads aren't available in this view. Use Copy list instead.", "error"); return; }
+  try { const r = await S.downloads.save({filename, data}); if (r && r.status === "saved") toast(`Exported ${int(n)} domains`); }
   catch (e) { if (e && e.code !== "cancelled" && e.code !== "declined") toast("Export didn't save (" + (e.code||"error") + "). Try again.", "error"); }
+}
+/* Plain text, one domain per row */
+async function exportTxt(p, rows, label){ await saveFile(`${safeName(p.name)}_${safeName(label||"all")}_${S.run.window.end}.txt`, rows.map(r => r.d).join("\n") + "\n", rows.length); }
+function copyDomains(rows){
+  const text = rows.map(r => r.d).join("\n");
+  try { navigator.clipboard.writeText(text).then(() => toast(`Copied ${int(rows.length)} domains`), () => toast("Copy was blocked. Use Export .txt instead.", "error")); }
+  catch { toast("Copy was blocked. Use Export .txt instead.", "error"); }
 }
 function filterLabel(pid){
   const parts = [];
@@ -589,7 +719,7 @@ function status(map, code, tip){
 }
 function sidebarItems(){
   return [
-    {label:"Domain readiness", icon:"dashboard", children:[{id:"overview", label:"Overview"}, ...partners().map(p => ({id:"p-"+p.id, label:p.name})), {id:"accounts", label:"Accounts"}]},
+    {label:"Domain readiness", icon:"dashboard", children:[{id:"overview", label:"Overview"}, ...partners().map(p => ({id:"p-"+p.id, label:p.name})), {id:"ignored", label:"Ignored"}, {id:"accounts", label:"Accounts"}]},
     {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Approval sources"}, {id:"config", label:"Partners & settings"}]}
   ];
 }
@@ -604,11 +734,12 @@ function App(){
   else if (!S.run) body = noRun();
   else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
   else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
+  else if (v === "ignored") { title = "Ignored"; body = IgnoredView(); }
   else if (v === "approvals") { title = "Approval Sources"; body = ApprovalsView(); }
   else if (v === "config") { title = "Partners & Settings"; body = ConfigView(); }
   else body = OverviewView();
   if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Approval Sources" : "Partners & Settings"; }
-  const active = v.startsWith("p-") || ["overview","accounts","approvals","config"].includes(v) ? v : "overview";
+  const active = v.startsWith("p-") || ["overview","accounts","approvals","config","ignored"].includes(v) ? v : "overview";
   const navFlat = sidebarItems().flatMap(g => g.children);
   return h("div", {className:"ndr-layout"},
     h("div", {className:"ndr-side"},
@@ -625,6 +756,7 @@ function App(){
     S.progress.length ? ProgressCard() : null,
     body,
     S.drawer ? DomainDrawer() : null,
+    S.ignoreDlg ? IgnoreModal() : null,
     S.toast ? h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}) : null
   ));
 }
@@ -664,6 +796,41 @@ function noRun(){
 /* ---------- overview ---------- */
 function openFiltered(pid, key, labels){ S.filters[pid] = labels ? [{key, operator:"Any of these", value:labels}] : []; S.search[pid] = ""; go("p-" + pid); }
 function OverviewView(){
+  if (S.legacy) return LegacyOverview();
+  const doms = domainRows().filter(visible);
+  const netTotal = doms.reduce((a,r)=>a+r.net,0);
+  const t = thresholds();
+  const link = (pid, n, op) => n ? h(E.LinkButton, {onClick:()=>openFiltered(pid, "op", [OPP[op].title])}, int(n)) : h("span", {style:{color:"var(--text-muted)"}}, "0");
+  let oppTotal = 0, optTotal = 0;
+  const cards = partners().map(p => {
+    const rows = oppRows(p.id).filter(visible);
+    const present = rows.filter(r => r.rq > 0).length, pct = rows.length ? Math.round(100*present/rows.length) : 0;
+    const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0;
+    let ign = 0, rev = 0;
+    for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; rev += r.rev; }
+    OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
+    const help = k => `${OPP[k].owner}: ${OPP[k].what}` + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
+    const row = k => Object.assign({label:OPP[k].title, help:help(k), value:link(p.id, cnt[k], k)}, cnt[k] && OPP[k].tag ? {tag:OPP[k].tag, tagStatus:OPP[k].tone === "error" ? "error" : "warning"} : {});
+    return h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
+      h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
+        h(E.Stack, {direction:"row", gap:300, align:"center"},
+          h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
+          h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Coverage: gets requests on ${int(present)} of ${int(rows.length)} live domains`))),
+        h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opt").map(row)],
+          footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
+        ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
+  });
+  return h(E.Stack, {direction:"column", gap:500},
+    AccountFilterBar(),
+    h(E.Grid, {min:170, gap:500},
+      h(E.MetricTile, {label:"Live domains", value:int(doms.length)}),
+      h(E.MetricTile, {label:"Network revenue", value:money(netTotal)}),
+      h(E.MetricTile, {label:"Opportunities", value:int(oppTotal)}),
+      h(E.MetricTile, {label:"Optimization", value:int(optTotal)})),
+    h(E.Grid, {min:300, gap:500}, cards),
+    Txt("muted", "Hover a row's info icon for the owner and what to do. Click a number to open the list, export it or ignore items."));
+}
+function LegacyOverview(){
   const comp = computed();
   const all = partners().map(p => [p, summarize(comp[p.id].rows.filter(visible))]);
   const doms = domainRows().filter(visible);
@@ -773,13 +940,14 @@ function partnerDefs(p, rows){
   const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
   return [
     {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
+    {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...OPP_ORDER.map(k => OPP[k].title), "No opportunity", "Ignored"]},
     {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
     {key:"ap", label:"Approval", plural:"Approval statuses", icon:"status", type:"list", options:present(AP, "ap")},
-    {key:"cn", label:"Connection", plural:"Connection statuses", icon:"status", type:"list", options:present(CN, "cn")},
-    {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}
+    ...(S.legacy ? [{key:"cn", label:"Connection", plural:"Connection statuses", icon:"status", type:"list", options:present(CN, "cn")},
+      {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}] : [])
   ];
 }
-function labelOf(key, r){ return key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
+function labelOf(key, r){ return key === "op" ? (r.ign ? "Ignored" : r.opv ? OPP[r.opv].title : "No opportunity") : key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
 function passFilters(r, fs, q){
   for (const f of fs) {
     if (f.key === "account" || !f.value || !f.value.length) continue;
@@ -793,7 +961,7 @@ function PartnerView(p){
   const comp = computed(); const c = comp[p.id];
   const fs = S.filters[p.id] || [];
   const filtersWithAcct = (S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : []).concat(fs.filter(f => f.key !== "account"));
-  let rows = c.rows.filter(r => visible(r) && passFilters(r, fs, S.search[p.id]));
+  let rows = oppRows(p.id).filter(r => visible(r) && passFilters(r, fs, S.search[p.id]));
   const s = summarize(rows);
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
@@ -807,8 +975,10 @@ function PartnerView(p){
     {key:"rev", label:"Partner revenue", numeric:true, sortable:true, render:r => money(r.rev)},
     {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
     {key:"pl", label:"Player loads", numeric:true, sortable:true, sortValue:r => r.pl || 0, render:r => r.pl == null ? "--" : int(r.pl)},
-    {key:"fl", label:"Action", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")}
+    {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")},
+    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)) : r.ign ? "8" : "9", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:`${OPP[r.opv].owner}: ${OPP[r.opv].what}`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
   ];
+  const hiddenCols = S.legacy ? [] : ["cn", "resp", "fl"];
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -820,18 +990,36 @@ function PartnerView(p){
       tableRows.push(...rs);
     }
   }
+  const opF = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
+  const opKey = opF ? OPP_ORDER.find(k => OPP[k].title === opF.value[0]) : null;
+  const sel = (S.sel[p.id] || []).filter(id => rows.some(r => r.id === id));
+  const selRows = rows.filter(r => sel.includes(r.id));
+  const label = filterLabel(p.id);
+  const actionCard = opKey ? h(E.Card, {title:`${OPP[opKey].title} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`},
+    h(E.Stack, {direction:"column", gap:300},
+      h(E.Text, {variant:"body"}, h("b", null, `${OPP[opKey].owner}: `), OPP[opKey].what),
+      h(E.Stack, {direction:"row", gap:250, wrap:true},
+        h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!rows.length, onClick:()=>exportRows(p, rows, label)}, `Export for ${OPP[opKey].owner} (.xlsx)`),
+        h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>exportTxt(p, rows, label)}, "Export .txt"),
+        h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>copyDomains(rows)}, "Copy list"),
+        h(E.Button, {variant:"ghost", size:"sm", disabled:!rows.length || S.canWrite === false, onClick:()=>openIgnore(p, selRows.length ? selRows : rows)}, selRows.length ? `Ignore ${selRows.length} selected` : "Ignore all in this list")),
+      Txt("muted", "Tick rows in the table to export, copy or ignore only those."))) : null;
   const empty = h(E.EmptyState, {icon:"search", title:"No domains match", action:h(E.LinkButton, {onClick:()=>{ S.filters[p.id] = []; S.search[p.id] = ""; S.accounts = []; render(); }}, "Clear filters")}, "Remove a filter or change the search.");
   return h(E.Stack, {direction:"column", gap:500},
+    actionCard,
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.search[p.id] || "", onSearch:e => { S.search[p.id] = e && e.target ? e.target.value : String(e||""); render(); },
       defs:partnerDefs(p, c.rows), filters:filtersWithAcct,
       onChange:f => { const a = f.find(x => x.key === "account"); S.accounts = a ? a.value : []; S.filters[p.id] = f.filter(x => x.key !== "account"); render(); }},
       h(E.Toggle, {label:"Group by account", checked:S.groupBy, onChange:v => { S.groupBy = v; render(); }}),
       LowToggle(),
-      h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!rows.length || !S.downloads, title:"Export the domains this list shows, with the filters applied", onClick:()=>exportRows(p, rows, filterLabel(p.id))}, `Export list (${int(rows.length)})`)),
+      opKey ? null : h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!rows.length || !S.downloads, title:"Export the domains this list shows, with the filters applied", onClick:()=>exportRows(p, rows, label)}, `Export list (${int(rows.length)})`),
+      opKey ? null : h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length || !S.downloads, onClick:()=>exportTxt(p, rows, label)}, "Export .txt")),
     h(E.Table, {key:"t-"+p.id+(S.groupBy?"-g":""), caption:p.name + " domains", rows:tableRows, columns:cols, minWidth:1200, density:"compact", stickyHeader:true, maxHeight:"70vh",
-      defaultSort: S.groupBy ? undefined : {key:"net", dir:"desc"}, manualSort:S.groupBy, pageSize:S.groupBy ? undefined : 100,
+      defaultSort: S.groupBy ? undefined : {key:"net", dir:"desc"}, manualSort:S.groupBy, pageSize:S.groupBy ? undefined : 100, hiddenColumns:hiddenCols,
+      selectable:!S.groupBy, selected:sel, onSelectionChange:ids => { S.sel[p.id] = ids; render(); },
+      bulkActions:[{label:"Ignore", onClick:ids => openIgnore(p, rows.filter(r => ids.includes(r.id)))}, {label:"Export .txt", onClick:ids => exportTxt(p, rows.filter(r => ids.includes(r.id)), label + " selected")}, {label:"Copy", onClick:ids => copyDomains(rows.filter(r => ids.includes(r.id)))}],
       onRowClick: r => { if (r.group) { S.accounts = [r.d.replace(/ \(\d+\)$/,"")]; S.groupBy = false; render(); } else { S.drawer = {d:r.d, pid:p.id}; render(); } },
-      totals:{rq:int(s.rq), resp:int(s.resp), im:int(s.im), rev:money(s.rev), net:money(s.net), pl:S.parts.supply ? int(s.pl) : "--", ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.actionable)} to act on`},
+      totals:{rq:int(s.rq), resp:int(s.resp), im:int(s.im), rev:money(s.rev), net:money(s.net), pl:S.parts.supply ? int(s.pl) : "--", ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.actionable)} to act on`, opv:`${int(rows.filter(r => r.opv).length)} open`},
       totalsLabel:`All ${int(rows.length)}`, empty}),
     SourcesNote(p, c));
 }
@@ -847,6 +1035,35 @@ function SourcesNote(p, c){
   if (a.mode === "gsheet_reject") rows.push({label:"Reject list rule", value:"Domains on the list are Rejected. Every other domain counts as Not rejected."});
   return h(E.Card, {title:"Sources"}, h(E.Stack, {direction:"column", gap:300}, rows.map((r, i) => h(E.Stack, {key:i, direction:"column", gap:50},
     h(E.Text, {variant:"overline"}, r.label), h(E.Text, {variant:"body", style:{overflowWrap:"anywhere"}}, r.value)))));
+}
+
+/* ---------- ignored ---------- */
+function IgnoredView(){
+  const f = S._ignF || "Active";
+  const now = new Date().toISOString();
+  const st = x => x.status === "restored" ? "Restored" : (x.expires && x.expires < now ? "Expired" : "Active");
+  const list = S.ignores.filter(x => f === "All" || st(x) === f).sort((a,b) => String(b.at).localeCompare(String(a.at))).map(x => Object.assign({}, x, {st:st(x)}));
+  const unsynced = S.ignores.filter(x => !x.gda).length;
+  return h(E.Stack, {direction:"column", gap:500},
+    h(E.FilterBar, {date:false},
+      h(E.SegmentedControl, {items:["Active","Expired","Restored","All"], value:f, onChange:v => { S._ignF = v; render(); }}),
+      h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append ignores that aren't in the GDA tab yet", onClick:backupAllToGda}, unsynced ? `Back up ${unsynced} to GDA` : "GDA backup up to date"),
+      h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${GDA.sheetId}/edit`}, `Open GDA tab "${GDA.tab}"`)),
+    Txt("muted", `An ignore hides one opportunity (or all of a partner's) for one domain until the end of the quarter. Nothing is deleted: expired and restored ignores stay here and in the GDA tab as the record.`),
+    h(E.Table, {rows:list, minWidth:1200, density:"compact", caption:"Ignored opportunities", defaultSort:{key:"at", dir:"desc"}, pageSize:100,
+      empty:h(E.EmptyState, {icon:"info", title:"Nothing ignored"}, "Ignore an opportunity from a partner's list when it can't be done, for example when Google can't be added."),
+      columns:[
+        {key:"domain", label:"Domain", sortable:true, render:x => h(E.LinkButton, {onClick:()=>{ S.drawer = {d:x.domain, pid:x.partner}; render(); }}, x.domain)},
+        {key:"partnerName", label:"Partner", sortable:true},
+        {key:"opTitle", label:"Opportunity", sortable:true},
+        {key:"reason", label:"Reason", sortable:true, render:x => x.note ? h(E.Tooltip, {text:x.note}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, x.reason)) : x.reason},
+        {key:"byName", label:"By", sortable:true, render:x => x.byName || "--"},
+        {key:"at", label:"Ignored", sortable:true, render:x => fmtDate(x.at)},
+        {key:"expires", label:"Until", sortable:true, render:x => String(x.expires || "").slice(0,10)},
+        {key:"netRevenue", label:"Network revenue", numeric:true, sortable:true, render:x => money(x.netRevenue)},
+        {key:"st", label:"Status", sortable:true, render:x => h(E.StatusText, {status:x.st === "Active" ? "info" : undefined}, x.st)},
+        {key:"gda", label:"GDA", render:x => x.gda ? "Backed up" : "Pending"},
+        {key:"act", label:"", render:x => x.st === "Active" && S.canWrite !== false ? h(E.LinkButton, {onClick:()=>restoreIgnore(x)}, "Restore") : ""}]}));
 }
 
 /* ---------- accounts ---------- */
@@ -968,7 +1185,12 @@ function ConfigView(){
         h(E.SettingRow, {label:"Low volume: Network revenue under ($)", hint:"A domain is low volume when both thresholds are under: revenue from the demand report and player loads from the supply report"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.lowRevenue ?? 10), width:120, onChange:e => { S._lowRev = e.target.value; }})),
         h(E.SettingRow, {label:"Low volume: player loads under"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.lowPlayerLoads ?? 2500), width:120, onChange:e => { S._lowPl = e.target.value; }})),
         h(E.SettingRow, {label:"Domain exclude list", hint:"One pattern per line, * is a wildcard (e.g. *.translate.goog)", stacked:true}, h(E.TextArea, {defaultValue:exRef.v, rows:4, onChange:e => { S._excl = e.target.value; }})),
-        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings(S._days ?? daysRef.v, String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean), S._lowRev ?? S.settings.lowRevenue ?? 10, S._lowPl ?? S.settings.lowPlayerLoads ?? 2500)}, "Save run settings"))),
+        h(E.SettingRow, {label:"Rejected, high value: Network revenue over ($)"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.rejectHigh ?? 1000), width:120, onChange:e => { S._rej = e.target.value; }})),
+        h(E.SettingRow, {label:"High potential, 0 imps: Network revenue over ($)"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.highPotential ?? 500), width:120, onChange:e => { S._hp = e.target.value; }})),
+        h(E.SettingRow, {label:"Optimization: requests over (per window)", hint:"Sending domains with 0 impressions below this are left out as noise"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.optMinRequests ?? 20000), width:120, onChange:e => { S._opt = e.target.value; }})),
+        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings({windowDays:S._days ?? daysRef.v, exclude:String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean), lowRevenue:S._lowRev, lowPlayerLoads:S._lowPl, rejectHigh:S._rej, highPotential:S._hp, optMinRequests:S._opt})}, "Save run settings"))),
+      h(E.SettingsGroup, {title:"Older metrics", description:"The action items, connection breakdown, ad responses and change log from the previous version. Hidden by default; this only changes your own view."},
+        h(E.SettingRow, {label:"Show older metrics"}, h(E.Toggle, {checked:S.legacy, onChange:v => { S.legacy = v; try { localStorage.setItem("ndr.legacy", v ? "1" : "0"); } catch {} render(); }}))),
       h(E.Alert, {status:"info"}, "Daily refresh runs at 06:47 Asia/Jerusalem and the weekly digest on Mondays at 08:13, as Claude scheduled tasks on Ben's machine. Run now uses the same pipeline.")));
 }
 

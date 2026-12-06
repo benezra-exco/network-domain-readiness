@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Weekly digest for Network Domain Readiness.
 
-Usage: python3 -I weekly_digest.py LATEST_DIR WEEKAGO_DIR APPROVALS_DIR OUT_MD
+Usage: python3 -I weekly_digest.py LATEST_DIR WEEKAGO_DIR APPROVALS_DIR OUT_MD [IGNORES_DIR]
 
 LATEST_DIR   ArtifactData out_dir dump of runs/<latest>/parts  (+ the run meta saved as meta.json)
 WEEKAGO_DIR  dump of runs/<run ~7 days earlier>/parts (status_*.json only needed); may be empty
@@ -11,7 +11,7 @@ Writes a Markdown digest to OUT_MD and prints a one-line push summary.
 import glob, json, os, sys
 from datetime import datetime, timezone
 
-FL = {"DISC": "Not approved, not monetizing (disconnect)", "NOADS": "No ads.txt, not monetizing", "SNI": "Sending, no imps", "RV": "Needs review"}
+OPP = {"OP_ADS": "Missing ads.txt", "OP_APPR": "Missing approval", "OP_CONN": "Missing connection", "OP_REJ": "Rejected, high value", "OP_HP": "High potential, 0 imps", "OPT_ADS": "No ads.txt, sending requests", "OPT_APPR": "No approval, sending requests"}
 
 
 def load(p):
@@ -46,20 +46,32 @@ def main():
     cmp = "Compared with the run 7 days earlier." if old else "No run from a week earlier yet, so every current flag is listed as new."
     md = [f"# Network Domain Readiness: weekly digest", f"Window {w.get('start')} to {w.get('end')} (UTC). {cmp}", ""]
     push = []
+    # active ignores (optional 5th arg: dir with the ignores collection dumped by ArtifactData/db_query)
+    ign = set()
+    if len(sys.argv) > 5 and os.path.isdir(sys.argv[5]):
+        now = datetime.now(timezone.utc).isoformat()
+        for f in glob.glob(os.path.join(sys.argv[5], "**", "*.json"), recursive=True):
+            x = load(f)
+            if x.get("status") == "active" and str(x.get("expires", "9")) >= now[:19]:
+                ign.add((x.get("domain"), x.get("partner"), x.get("op")))
+    def op_of(s):
+        f = s.split("|")
+        return f[4] if len(f) > 4 else ""
     for pid, st in cur.items():
         pv = old.get(pid, {})
-        new_send = sorted([d for d, s in st.items() if s.split("|")[3] in FL and pv.get(d, "|||").split("|")[3] not in FL], key=lambda d: -rev.get(d, 0))
-        rnc = sorted([d for d, s in st.items() if s.split("|")[3] == "RNC"], key=lambda d: -rev.get(d, 0))[:10]
+        live = {d: s for d, s in st.items() if (d, pid, op_of(s)) not in ign and (d, pid, "ALL") not in ign}
+        new_op = sorted([d for d, s in live.items() if op_of(s) and op_of(pv.get(d, "")) != op_of(s)], key=lambda d: -rev.get(d, 0))
         md.append(f"## {names.get(pid, pid)}")
-        md.append(f"**New action items ({len(new_send)})**" + ("" if new_send else ": none"))
-        for d in new_send[:25]:
-            md.append(f"- {d} ({acct.get(d, '')}): {FL[st[d].split('|')[3]]}, ${rev.get(d, 0):,.0f} Network revenue")
-        md.append(f"**Top 10 Ready, not connected**" + ("" if rnc else ": none"))
-        for d in rnc:
+        md.append(f"**New opportunities and optimization items ({len(new_op)})**" + ("" if new_op else ": none"))
+        for d in new_op[:30]:
+            md.append(f"- {d} ({acct.get(d, '')}): {OPP.get(op_of(st[d]), op_of(st[d]))}, ${rev.get(d, 0):,.0f} Network revenue")
+        conn = sorted([d for d, s in live.items() if op_of(s) == "OP_CONN"], key=lambda d: -rev.get(d, 0))[:10]
+        md.append("**Top 10 Missing connection (send to IN team)**" + ("" if conn else ": none"))
+        for d in conn:
             md.append(f"- {d} ({acct.get(d, '')}): ${rev.get(d, 0):,.0f}")
         md.append("")
-        if new_send:
-            push.append(f"{names.get(pid, pid)} +{len(new_send)} actions")
+        if new_op:
+            push.append(f"{names.get(pid, pid)} +{len(new_op)} items")
     md.append("## Approval files")
     stale = []
     for f in sorted(glob.glob(os.path.join(apdir, "version_*.json"))):
