@@ -24,15 +24,27 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ex-spec__label{flex:0 1 45%;overflow-wrap:anywhere}
 .ex-spec__val{flex:1 1 55%;min-width:0;white-space:normal;text-align:right;overflow-wrap:anywhere}
 .ex-spec__val > *{justify-content:flex-end}
-.ex-tooltip__bubble{white-space:normal;width:max-content;max-width:320px;z-index:60;text-align:left}
-.ex-setrow .ex-tooltip__bubble{left:-12px;transform:none}
-.ex-setrow .ex-tooltip__bubble::after{left:20px}
+.ex-tooltip__bubble{white-space:normal;width:max-content;max-width:320px;z-index:60;text-align:left;text-transform:none;letter-spacing:normal;font-weight:400}
+.ex-setrow .ex-tooltip__bubble,.ex-kv .ex-tooltip__bubble,.ex-card .ex-tooltip__bubble{left:-12px;transform:none}
+.ex-setrow .ex-tooltip__bubble::after,.ex-kv .ex-tooltip__bubble::after,.ex-card .ex-tooltip__bubble::after{left:20px}
 /* Partner cards: equal height, revenue footer pinned to the bottom */
 .ndr-pcard{display:flex;flex-direction:column;min-width:0}
 .ndr-pcard > .ex-card{flex:1}
 .ndr-pcard .ex-kv{display:flex;flex-direction:column;flex:1}
 .ndr-pcard .ex-kv__foot{margin-top:auto}
 @media (max-width:760px){.ndr-mobile-nav{display:block}}
+/* Small dropdown menus (Run options, More, allow-list pick) */
+.ndr-menu{position:relative;display:inline-flex}
+.ndr-menu > .ex-fpop{left:auto;right:0;z-index:80}
+.ndr-menu--left > .ex-fpop{left:0;right:auto}
+.ndr-split{display:inline-flex;gap:2px}
+.ndr-split > .ex-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
+.ndr-split .ndr-menu .ex-btn{border-top-left-radius:0;border-bottom-left-radius:0}
+.ndr-fresh{cursor:pointer;background:none;border:0;padding:0;margin-left:var(--space-200);vertical-align:middle}
+.ex-pagehead__sub .ex-tooltip__bubble{left:0;transform:none;bottom:auto;top:calc(100% + 6px)}
+.ex-pagehead__sub .ex-tooltip__bubble::after{display:none}
+.ndr-drawer-tbl .ex-tooltip__bubble{left:0;transform:none}
+.ndr-drawer-tbl .ex-tooltip__bubble::after{left:16px}
 </style>
 <div id="app"></div>
 
@@ -96,16 +108,21 @@ const ACTIONS = [
 ];
 const AP_OK = new Set(["A","NR","NRJ","NCD"]);
 /* Opportunities and optimization (Daria's plan). One bucket per domain-partner pair at most.
-   title, section, tag on the card, owner, what to do. */
-const oppHelp = k => OPP[k].owner ? `${OPP[k].owner}: ${OPP[k].what}` : OPP[k].what;
+   title = the action (a verb), short = what the item is, in a few words (the hover). */
+const oppHelp = k => OPP[k].short;
 const OPP = {
-  OP_ADS:{title:"Missing ads.txt", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team", what:"Live on the network, the partner isn't sending, and its ads.txt line is missing (approved or not submitted). Push the line to AdOps."},
-  OP_APPR:{title:"Missing approval", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Ads.txt line is in, but the domain was never submitted. Submit it to the partner for approval."},
-  OP_CONN:{title:"Missing connection", sec:"opp", tag:"Quick fix", tone:"warning", owner:"", what:"Ads.txt line is in and the domain is approved, but the partner gets no requests. Connect the domain to the partner."},
-  OP_REJ:{title:"Rejected, high value", sec:"opp", tag:"", tone:"", owner:"Demand Manager", what:"Rejected by the partner but earns over the threshold on the network. Push the partner for a manual approval where possible."},
-  OP_HP:{title:"High potential, 0 imps", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", what:"Over the revenue threshold on the network, ads.txt in, approved, sending, but 0 impressions with this partner. Talk to the partner and escalate."},
-  OPT_ADS:{title:"No ads.txt, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"", what:"Sending requests over the threshold with 0 impressions and no ads.txt line. First remove it, then send to Shiran for the line."},
-  OPT_APPR:{title:"No approval, sending requests", sec:"opt", tag:"Fix", tone:"error", owner:"", what:"Sending requests over the threshold with 0 impressions, not approved or rejected. Remove it."}
+  OP_ADS:{title:"Add ads.txt line", short:"Live domain, partner not sending, its ads.txt line is missing.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team"},
+  OP_APPR:{title:"Submit for approval", short:"Ads.txt line is in, but the domain was never submitted.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
+  OP_CONN:{title:"Connect", short:"Ads.txt line in and approved, but no requests.", sec:"opp", tag:"Quick fix", tone:"warning", owner:""},
+  OP_REJ:{title:"Ask for manual approval", short:"Rejected by the partner, high Network revenue.", sec:"opp", tag:"", tone:"", owner:"Demand Manager"},
+  OP_HP:{title:"Escalate 0 imps", short:"High Network revenue, sending, 0 impressions.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
+  OPT_ADS:{title:"Remove: no ads.txt", short:"Sending requests, 0 impressions, no ads.txt line. After removing, send to Shiran for the line.", sec:"opt", tag:"Fix", tone:"error", owner:""},
+  OPT_APPR:{title:"Remove: not approved", short:"Sending requests, 0 impressions, not approved.", sec:"opt", tag:"Fix", tone:"error", owner:""}
+};
+/* Which table columns each action list hides (the rest stay). Not-sending lists drop requests/imps/revenue (always 0). */
+const OPP_HIDE = {
+  OP_ADS:["ads","rq","im","rev","opv"], OP_APPR:["ads","ap","rq","im","rev","opv","miss"], OP_CONN:["ads","ap","rq","im","rev","opv","miss"],
+  OP_REJ:["ads","rq","im","rev","opv","miss"], OP_HP:["ads","ap","opv","miss"], OPT_ADS:["ads","opv"], OPT_APPR:["ads","opv","miss"]
 };
 const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","OPT_ADS","OPT_APPR"];
 
@@ -805,8 +822,9 @@ function status(map, code, tip){
 }
 function sidebarItems(){
   return [
-    {label:"Domain readiness", icon:"dashboard", children:[{id:"overview", label:"Overview"}, ...partners().map(p => ({id:"p-"+p.id, label:p.name})), {id:"new", label:"New domains"}, {id:"ignored", label:"Ignored"}, {id:"accounts", label:"Accounts"}]},
-    {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Approval sources"}, {id:"config", label:"Partners & settings"}]}
+    {label:"Actions", icon:"targeting", children:[{id:"overview", label:"Overview"}, {id:"new", label:"New domains"}, {id:"ignored", label:"Ignored"}]},
+    {label:"Partners", icon:"demand", children:partners().map(p => ({id:"p-"+p.id, label:p.name}))},
+    {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Data sources"}, {id:"config", label:"Settings"}]}
   ];
 }
 function App(){
@@ -822,10 +840,10 @@ function App(){
   else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
   else if (v === "ignored") { title = "Ignored"; body = IgnoredView(); }
   else if (v === "new") { title = "New Domains"; body = NewDomainsView(); }
-  else if (v === "approvals") { title = "Approval Sources"; body = ApprovalsView(); }
-  else if (v === "config") { title = "Partners & Settings"; body = ConfigView(); }
+  else if (v === "approvals") { title = "Data Sources"; body = ApprovalsView(); }
+  else if (v === "config") { title = "Settings"; body = ConfigView(); }
   else body = OverviewView();
-  if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Approval Sources" : "Partners & Settings"; }
+  if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Data Sources" : "Settings"; }
   const active = v.startsWith("p-") || ["overview","accounts","approvals","config","ignored","new"].includes(v) ? v : "overview";
   const navFlat = sidebarItems().flatMap(g => g.children);
   return h("div", {className:"ndr-layout"},
@@ -834,12 +852,13 @@ function App(){
       h(E.Sidebar, {items:sidebarItems(), adminItems:[], active, openAll:true, onNavigate:(id)=>go(id)})),
     h("main", {className:"ndr-main"},
     h("div", {className:"ndr-mobile-nav"}, h(E.Select, {label:"View", options:navFlat.map(n => n.label), value:(navFlat.find(n => n.id === active) || navFlat[0]).label, onChange:l => { const n = navFlat.find(x => x.label === l); if (n) go(n.id); }})),
-    h(E.PageHeader, {title, subtitle:sub, actions:[
-      h(E.Button, {key:"x", variant:"secondary", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}, "Export all"),
-      h(E.Button, {key:"ra", variant:"secondary", loading:S.refreshing === "all", disabled:!!S.refreshing || S.running || !S.mcp || !S.run || S.canWrite === false, title:"Re-read the Google Sheet approval sources only (TripleLift reject list, Index approvals). OVP and CrawlEX data stay as they are.", onClick:()=>refreshApprovals()}, "Refresh approvals"),
-      h(E.Button, {key:"r", variant:"primary", loading:S.running, disabled:S.running || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : "Run now")
+    h(E.PageHeader, {title, subtitle:S.run ? h(React.Fragment, null, sub, Freshness()) : sub, actions:[
+      h("span", {key:"run", className:"ndr-split"},
+        h(E.Button, {variant:"primary", loading:S.running || S.refreshing === "all", disabled:S.running || !!S.refreshing || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : S.refreshing === "all" ? "Refreshing" : "Run now"),
+        MenuBtn("run", open => h(E.IconButton, {variant:"primary", icon:"arrow-down", label:"More run options", onClick:open}), [
+          {label:"Refresh approvals only", icon:"restart", disabled:!!S.refreshing || S.running || !S.mcp || !S.run || S.canWrite === false, onClick:()=>refreshApprovals()},
+          {label:"Export all (.xlsx)", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}]))
     ]}),
-    S.run ? SourceBadges() : null,
     S.progress.length ? ProgressCard() : null,
     body,
     S.drawer ? ReactDOM.createPortal(DomainDrawer(), document.body) : null,
@@ -851,8 +870,31 @@ function runLine(){
   const r = S.run;
   if (!r) return S.runsLoaded ? "No runs yet" : "Loading the latest run";
   const trig = r.trigger === "schedule" ? "scheduled" : r.trigger === "seed" ? "initial import" : "Run now";
-  return `Window ${fmtWindow(r.window)} · Run ${fmtDate(r.createdAt)} (${trig}) · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue`;
+  return `${fmtWindow(r.window)} · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue`;
 }
+/* One chip instead of the badge row: green when every source read fine, otherwise says what's off. Click = Data sources. */
+function sourceIssues(){
+  const r = S.run, s = r.sources || {}, out = [];
+  for (const [k, v] of Object.entries(s)) if (v && v.ok === false) out.push(`${k.replace(/^ovp_/, "OVP ").replace(/^gsheet_/, "Sheet ")}: ${v.msg || "failed"}`);
+  for (const p of partners()) if (isUpload(p.approval.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(`${p.name}: no approval file`); else if (m && daysAgo(m.uploadedAt) > 14) out.push(`${p.name} file is ${daysAgo(m.uploadedAt)} days old`); }
+  return out;
+}
+function Freshness(){
+  const r = S.run, age = daysAgo(r.createdAt), issues = sourceIssues();
+  const status = issues.some(x => !/days old|no approval file/.test(x)) ? "error" : (issues.length || age > 2) ? "warning" : "success";
+  const label = age === 0 ? "Updated today" : age === 1 ? "Updated yesterday" : `Updated ${age} days ago`;
+  const tip = [`Run ${fmtDate(r.createdAt)} (${r.trigger === "schedule" ? "scheduled" : r.trigger === "seed" ? "initial import" : "Run now"})`, ...(issues.length ? issues : ["All sources read fine"])].join(" · ");
+  return h(E.Tooltip, {text:tip}, h("button", {type:"button", className:"ndr-fresh", onClick:()=>go("approvals")}, h(E.Badge, {status}, label + (issues.length ? ` · ${issues.length} to check` : ""))));
+}
+/* Button + small menu. trigger(open) renders the button; items: {label, icon, onClick, disabled}. */
+function MenuBtn(id, trigger, items){
+  const open = S.menu === id;
+  /* Open toward whichever side has room. */
+  const toggle = e => { const el = e && e.currentTarget; S.menuLeft = el ? el.getBoundingClientRect().left + 270 < window.innerWidth : true; S.menu = open ? null : id; render(); };
+  return h("span", {className:"ndr-menu" + (open && S.menuLeft ? " ndr-menu--left" : "")}, trigger(toggle),
+    open ? h("div", {role:"menu", className:"ex-fpop ex-fpop--menu", style:{width:260}}, items.filter(Boolean).map((it, i) => h(E.MenuItem, {key:i, label:it.label, icon:it.icon, disabled:it.disabled, onClick:()=>{ S.menu = null; render(); it.onClick(); }}))) : null);
+}
+document.addEventListener("mousedown", e => { if (S.menu && !(e.target.closest && e.target.closest(".ndr-menu"))) { S.menu = null; render(); } });
 function SourceBadges(){
   const r = S.run, s = r.sources || {}, out = [];
   const ovp = Object.entries(s).filter(([k]) => k.startsWith("ovp_")), bad = ovp.filter(([,v]) => !v.ok);
@@ -898,14 +940,14 @@ function OverviewView(){
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
     const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
-    const row = k => Object.assign({label:OPP[k].title, help:help(k) + (k === "OP_CONN" && inWl ? ` ${inWl} already marked as added to the allow list.` : ""),
+    const row = k => Object.assign({label:OPP[k].title, help:help(k) + (k === "OP_CONN" && inWl ? ` ${inWl} marked as added to the allow list.` : ""),
       value: k === "OP_CONN" && inWl ? h(E.Stack, {direction:"row", gap:200, align:"center"}, h("span", {style:{color:"var(--text-muted)", fontSize:12}}, `${inWl} in allow list`), link(p.id, cnt[k], k)) : link(p.id, cnt[k], k)},
       cnt[k] && OPP[k].tag ? {tag:OPP[k].tag, tagStatus:OPP[k].tone === "error" ? "error" : "warning"} : {});
     return h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
       h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         h(E.Stack, {direction:"row", gap:300, align:"center"},
           h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
-          h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Coverage: gets requests on ${int(present)} of ${int(rows.length)} live domains`))),
+          h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
         h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
         ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
@@ -914,14 +956,13 @@ function OverviewView(){
   return h(E.Stack, {direction:"column", gap:500},
     AccountFilterBar(),
     nd.length ? h(E.Alert, {status:"info", title:`${int(nd.length)} new domains in the last 30 days`, action:"Review new domains", onAction:()=>go("new")},
-      `${int(ndBig.length)} of them earned $${int(+S.settings.lowRevenue || 10)}+ on the network. Check each is submitted and connected to every partner.`) : null,
+      `${int(ndBig.length)} earned $${int(+S.settings.lowRevenue || 10)}+ on the network.`) : null,
     h(E.Grid, {min:170, gap:500},
       h(E.MetricTile, {label:"Live domains", value:int(doms.length)}),
       h(E.MetricTile, {label:"Network revenue", value:money(netTotal)}),
       h(E.MetricTile, {label:"Opportunities", value:int(oppTotal)}),
       h(E.MetricTile, {label:"Optimization", value:int(optTotal)})),
-    h(E.Grid, {min:300, gap:500}, cards),
-    Txt("muted", "Hover a row's info icon for what to do. Click a number to open the list, export it or ignore items."));
+    h(E.Grid, {min:300, gap:500}, cards));
 }
 function LegacyOverview(){
   const comp = computed();
@@ -1061,6 +1102,7 @@ function PartnerView(p){
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
     {key:"acct", label:"Account", sortable:true, maxWidth:240},
     {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : "")},
+    {key:"miss", label:"Missing ads.txt line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
     {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
@@ -1072,7 +1114,10 @@ function PartnerView(p){
     {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")},
     {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)) : r.ign ? "8" : "9", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
   ];
-  const hiddenCols = S.legacy ? [] : ["cn", "resp", "fl"];
+  cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
+  const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
+  const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
+  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]);
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -1089,17 +1134,7 @@ function PartnerView(p){
   const sel = (S.sel[p.id] || []).filter(id => rows.some(r => r.id === id));
   const selRows = rows.filter(r => sel.includes(r.id));
   const label = filterLabel(p.id);
-  const actionCard = opKey ? h(E.Card, {title:`${OPP[opKey].title} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`},
-    h(E.Stack, {direction:"column", gap:300},
-      h(E.Text, {variant:"body"}, OPP[opKey].owner ? h("b", null, `${OPP[opKey].owner}: `) : null, OPP[opKey].what),
-      (opKey === "OP_CONN" || OPP[opKey].sec === "opt") ? h(E.Stack, {direction:"row", gap:250, align:"center", wrap:true}, h(E.Text, {variant:"strong"}, opKey === "OP_CONN" ? "Add to the default allow list:" : "Remove from the default allow list:"), allowLinks(p, "sm")) : null,
-      h(E.Stack, {direction:"row", gap:250, wrap:true},
-        h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!rows.length, onClick:()=>exportRows(p, rows, label)}, (OPP[opKey].owner ? `Export for ${OPP[opKey].owner}` : "Export list") + " (.xlsx)"),
-        h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>exportTxt(p, rows, label)}, "Export .txt"),
-        h(E.Button, {variant:"secondary", size:"sm", disabled:!rows.length, onClick:()=>copyDomains(rows)}, "Copy list"),
-        opKey === "OP_CONN" ? h(E.Button, {variant:"secondary", size:"sm", disabled:!selRows.length || S.canWrite === false, title:"After you paste the domains into the allow list, mark them so the team knows they were added", onClick:()=>markAllowList(p, selRows, true)}, selRows.length ? `Mark ${selRows.length} as added to allow list` : "Tick rows to mark as added to allow list") : null,
-        h(E.Button, {variant:"ghost", size:"sm", disabled:!rows.length || S.canWrite === false, onClick:()=>openIgnore(p, selRows.length ? selRows : rows)}, selRows.length ? `Ignore ${selRows.length} selected` : "Ignore all in this list")),
-      Txt("muted", "Tick rows in the table to export, copy or ignore only those."))) : null;
+  const actionCard = opKey ? ActionCard(p, opKey, rows, selRows, s, label) : null;
   const empty = h(E.EmptyState, {icon:"search", title:"No domains match", action:h(E.LinkButton, {onClick:()=>{ S.filters[p.id] = []; S.search[p.id] = ""; S.accounts = []; render(); }}, "Clear filters")}, "Remove a filter or change the search.");
   return h(E.Stack, {direction:"column", gap:500},
     actionCard,
@@ -1118,6 +1153,42 @@ function PartnerView(p){
       totals:{rq:int(s.rq), resp:int(s.resp), im:int(s.im), rev:money(s.rev), net:money(s.net), pl:S.parts.supply ? int(s.pl) : "--", ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.actionable)} to act on`, opv:`${int(rows.filter(r => r.opv).length)} open`},
       totalsLabel:`All ${int(rows.length)}`, empty}),
     SourcesNote(p, c));
+}
+/* ---------- action card: one primary action per list, the rest under More ---------- */
+function copyText(text, okMsg){
+  const fail = () => { toast("Copy was blocked. Use Export .txt instead.", "error"); return false; };
+  try { return navigator.clipboard.writeText(text).then(() => { toast(okMsg); return true; }, fail); } catch { return Promise.resolve(fail()); }
+}
+/* Copy first (while the page has focus), then open the allow list in a new tab. */
+function copyAndOpen(rows, list, remove){
+  copyText(rows.map(r => r.d).join("\n"), remove ? `Copied ${int(rows.length)} domains. Remove them from allow list ${list.id}.` : `Copied ${int(rows.length)} domains. Paste them into allow list ${list.id}, then tick them here and Mark as added.`);
+  window.open(ALLOW.url(list.id), "_blank", "noopener");
+}
+function copySummary(p, rows){
+  copyText([`${p.name}: domains sending requests with 0 impressions (${fmtWindow(S.run.window)})`, ...rows.map(r => `${r.d}: ${int(r.rq)} requests, ${int(r.im)} impressions, ${money(r.net)} Network revenue`)].join("\n"), `Copied a summary of ${int(rows.length)} domains`);
+}
+function ActionCard(p, k, rows, selRows, s, label){
+  const use = selRows.length ? selRows : rows, none = !use.length, lbl = selRows.length ? label + " selected" : label;
+  const lists = partnerAllow(p), allowAct = k === "OP_CONN" || OPP[k].sec === "opt", remove = OPP[k].sec === "opt";
+  let primary;
+  if (allowAct && lists.length === 1) primary = h(E.Button, {variant:"primary", size:"sm", icon:"link", disabled:none, onClick:()=>copyAndOpen(use, lists[0], remove)}, "Copy domains & open allow list");
+  else if (allowAct && lists.length > 1) primary = MenuBtn("allow-" + p.id, open => h(E.Button, {variant:"primary", size:"sm", icon:"link", disabled:none, onClick:open}, "Copy domains & open allow list"),
+    lists.map(x => ({label:`Allow list ${x.id}${x.label ? " · " + x.label : ""}`, icon:"link", onClick:()=>copyAndOpen(use, x, remove)})), true);
+  else if (allowAct) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, title:"No allow list found for this partner. Set it in Settings.", onClick:()=>copyDomains(use)}, "Copy domains");
+  else if (k === "OP_HP") primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copySummary(p, use)}, "Copy summary for partner");
+  else primary = h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, ({OP_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] + " (.xlsx)");
+  if (k === "OP_CONN") primary = h(E.Tooltip, {text:"FYI: domains on dedicated tags go to their dedicated allow list, not the default."}, h("span", {style:{display:"inline-flex"}}, primary));
+  const xlsxIsPrimary = ["OP_ADS","OP_APPR","OP_REJ"].includes(k);
+  const more = MenuBtn("more-" + p.id, open => h(E.Button, {variant:"secondary", size:"sm", icon:"options", onClick:open}, "More"), [
+    k === "OP_CONN" ? {label:selRows.length ? `Mark ${selRows.length} as added to allow list` : "Mark as added (tick rows first)", icon:"check", disabled:!selRows.length || S.canWrite === false, onClick:()=>markAllowList(p, selRows, true)} : null,
+    xlsxIsPrimary ? null : {label:"Export .xlsx", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)},
+    {label:"Export .txt", icon:"download", disabled:none || !S.downloads, onClick:()=>exportTxt(p, use, lbl)},
+    {label:"Copy domains", icon:"duplicate", disabled:none, onClick:()=>copyDomains(use)},
+    {label:selRows.length ? `Ignore ${selRows.length} selected` : "Ignore all in this list", icon:"cancel", disabled:none || S.canWrite === false, onClick:()=>openIgnore(p, use)}], true);
+  return h(E.Card, {title:`${OPP[k].title} · ${int(rows.length)} domains · ${money(s.net)} Network revenue${selRows.length ? ` · ${selRows.length} selected` : ""}`},
+    h(E.Stack, {direction:"column", gap:300},
+      Txt("muted", OPP[k].short),
+      h(E.Stack, {direction:"row", gap:250, wrap:true, align:"center"}, primary, more)));
 }
 function SourcesNote(p, c){
   const a = p.approval;
@@ -1171,9 +1242,8 @@ function NewDomainsView(){
     ...ps.map(p => ({key:"p_"+p.id, label:p.name, render:r => cell(p, r)}))
   ];
   return h(E.Stack, {direction:"column", gap:500},
-    h(E.Card, {title:`${int(rows.length)} new domains · first Network request between ${part.window.start} and ${part.window.end} · none in ${part.prevWindow.start} to ${part.prevWindow.end}`},
+    h(E.Card, {title:`${int(rows.length)} new domains · first request ${part.window.start} to ${part.window.end}`},
       h(E.Stack, {direction:"column", gap:300},
-        Txt("body", "Make sure every new domain is submitted to each partner and covered: push missing ads.txt lines, submit approvals and add approved domains to the default allow lists."),
         h(E.Stack, {direction:"row", gap:250, wrap:true},
           h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!use.length, onClick:()=>exportNew(use)}, `Export ${selRows.length ? selRows.length + " selected" : "list"} (.xlsx)`),
           h(E.Button, {variant:"secondary", size:"sm", disabled:!use.length, onClick:()=>exportTxt(pseudo, use, selRows.length ? "selected" : "")}, "Export .txt"),
@@ -1205,13 +1275,12 @@ function IgnoredView(){
       h(E.SegmentedControl, {items:["Active","Expired","Restored","All"], value:f, onChange:v => { S._ignF = v; render(); }}),
       h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append ignores that aren't in the GDA tab yet", onClick:backupAllToGda}, unsynced ? `Back up ${unsynced} to GDA` : "GDA backup up to date"),
       h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${GDA.sheetId}/edit`}, `Open GDA tab "${GDA.tab}"`)),
-    Txt("muted", `An ignore hides one opportunity (or all of a partner's) for one domain until the end of the quarter. Nothing is deleted: expired and restored ignores stay here and in the GDA tab as the record.`),
     h(E.Table, {rows:list, minWidth:1200, density:"compact", caption:"Ignored opportunities", defaultSort:{key:"at", dir:"desc"}, pageSize:100,
       empty:h(E.EmptyState, {icon:"info", title:"Nothing ignored"}, "Ignore an opportunity from a partner's list when it can't be done, for example when Google can't be added."),
       columns:[
         {key:"domain", label:"Domain", sortable:true, render:x => h(E.LinkButton, {onClick:()=>{ S.drawer = {d:x.domain, pid:x.partner}; render(); }}, x.domain)},
         {key:"partnerName", label:"Partner", sortable:true},
-        {key:"opTitle", label:"Opportunity", sortable:true},
+        {key:"opTitle", label:"Opportunity", sortable:true, render:x => (OPP[x.op] && OPP[x.op].title) || x.opTitle},
         {key:"reason", label:"Reason", sortable:true, render:x => x.note ? h(E.Tooltip, {text:x.note}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, x.reason)) : x.reason},
         {key:"byName", label:"By", sortable:true, render:x => x.byName || "--"},
         {key:"at", label:"Ignored", sortable:true, render:x => fmtDate(x.at)},
@@ -1229,13 +1298,13 @@ function AccountsView(){
   doms.forEach((r, i) => { if (S.hideLow && S.parts.supply && r.low) return; for (const [a, v] of r.accts) { if (!acc.has(a)) acc.set(a, {id:a, a, idx:[], net:0, pl:0}); const o = acc.get(a); o.idx.push(i); o.net += v; o.pl += r.pl || 0; } });
   const q = S.acctQ.toLowerCase();
   const list = [...acc.values()].filter(o => !q || o.a.toLowerCase().includes(q));
-  for (const o of list) for (const p of ps) { const rows = o.idx.map(i => comp[p.id].rows[i]); o["na_"+p.id] = rows.filter(r=>!(r.ads==="Y"||r.ads==="YI")).length; o["s_"+p.id] = rows.filter(r=>["RNC","DISC","NOADS","SNI","RV"].includes(r.fl)).length; o["l_"+p.id] = rows.filter(r=>r.cn==="L").length; }
+  const opr = {}; for (const p of ps) opr[p.id] = oppRows(p.id);
+  for (const o of list) for (const p of ps) { const rows = o.idx.map(i => opr[p.id][i]).filter(Boolean); o["na_"+p.id] = rows.filter(r=>!(r.ads==="Y"||r.ads==="YI")).length; o["s_"+p.id] = rows.filter(r=>r.opv).length; o["l_"+p.id] = rows.filter(r=>r.cn==="L").length; }
   const cols = [{key:"a", label:"Account", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.accounts = [o.a]; go("p-" + ps[0].id); }}, o.a)}, {key:"n", label:"Domains", numeric:true, sortable:true, sortValue:o=>o.idx.length, render:o => int(o.idx.length)}, {key:"net", label:"Network revenue", numeric:true, sortable:true, render:o => money(o.net)}, {key:"pl", label:"Player loads", numeric:true, sortable:true, render:o => S.parts.supply ? int(o.pl) : "--"}];
   for (const p of ps) cols.push({key:"na_"+p.id, label:p.name, sortable:true, render:o => h(E.Stack, {direction:"row", gap:200, align:"center"},
     h(E.Tooltip, {text:`${o["na_"+p.id]} domains missing the ${p.name} line · ${o["l_"+p.id]} live · ${o["s_"+p.id]} action items`}, h("span", {tabIndex:0}, h(E.StatusText, {status: o["s_"+p.id] ? "error" : o["na_"+p.id] ? "warning" : "success"}, `${o["na_"+p.id]} missing · ${o["l_"+p.id]} live${o["s_"+p.id] ? " · " + o["s_"+p.id] + " to act on" : ""}`))))});
   return h(E.Stack, {direction:"column", gap:500},
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Find an account", searchValue:S.acctQ, onSearch:e => { S.acctQ = e && e.target ? e.target.value : ""; render(); }}, LowToggle()),
-    Txt("muted", "Click an account to filter every partner tab to its domains. A domain served under several accounts counts under each. Per partner: domains missing the line · live · action items."),
     h(E.Table, {rows:list, columns:cols, minWidth:1400, density:"compact", defaultSort:{key:"net", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh", caption:"Accounts"}));
 }
 
@@ -1287,8 +1356,7 @@ function ApprovalsView(){
     return h(E.Card, {key:p.id, title:`${p.name} · ${MODES[mode] || mode}`}, body);
   });
   return h(E.Stack, {direction:"column", gap:500},
-    h(E.Alert, {status:"info"}, "Refresh approvals (top right) re-reads the Google Sheet sources only and updates the flags; OVP and CrawlEX data are not pulled again. Uploaded files apply as soon as they're saved."),
-    Txt("muted", "Match rate is the share of the source's domains that appear in the Network domain list. Uploaded files older than 14 days are marked stale."),
+    S.run ? SourceBadges() : null,
     h(E.Grid, {min:420, gap:500}, cards));
 }
 function MappingStep(p, pd){
@@ -1332,7 +1400,6 @@ function ConfigView(){
   const daysRef = {v:S.settings.windowDays || 7}, exRef = {v:(S.settings.exclude||[]).join("\n")};
   return h(E.Stack, {direction:"column", gap:500},
     h(E.SettingsSection, {title:"Partners"},
-      Txt("muted", "Adding a partner needs three things: its OVP demandPartner value, its CrawlEX SSP name(s) and where its approvals come from. New CrawlEX lines for an SSP are picked up on the next run."),
       groups,
       h(E.Stack, {direction:"row", gap:250},
         h(E.Button, {variant:"secondary", icon:"plus", onClick:()=>{ ed.push({id:"new-"+Math.random().toString(36).slice(2,6), name:"", demandPartner:[], demandType:[], ssps:[], approval:{mode:"not_required"}}); render(); }}, "Add partner"),
@@ -1360,39 +1427,47 @@ function DomainDrawer(){
   const close = () => { S.drawer = null; render(); };
   if (!dr) return null;
   const order = [pid, ...partners().map(p=>p.id).filter(x=>x!==pid)].filter(id => comp[id]);
-  return h(E.Drawer, {open:true, title:d, onClose:close, width:600, actions:[h(E.Button, {key:"a", variant:"secondary", size:"sm", icon:"link", onClick:()=>window.open("https://" + encodeURI(d) + "/ads.txt", "_blank", "noopener")}, "Open ads.txt")]},
+  /* One row per partner: ads.txt, approval, traffic, and the action with its one-click step. */
+  const rows = order.map(id => {
+    const c = comp[id], p = c.p, r = oppRows(id).find(x => x.d === d);
+    return r ? {id, p, r, miss:missingLines(id, d), wl:wlOf(d, id)} : null;
+  }).filter(Boolean);
+  const adsCell = x => {
+    if (!crawl.ok) return h(E.StatusText, {}, "Not checked");
+    if (!crawl.crawled.has(d)) return h(E.StatusText, {status:"error"}, "Not crawled");
+    if (crawl.error[d]) return h(E.StatusText, {status:"error"}, "Unreadable");
+    if (x.miss.length) return h(E.Tooltip, {text:x.miss.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, h(E.StatusText, {status:"error"}, x.miss.length === 1 ? "Missing" : `Missing ${x.miss.length}`)));
+    return h(E.StatusText, {status:crawl.invalid.has(d) ? "warning" : "success"}, crawl.invalid.has(d) ? "Found (invalid)" : "Found");
+  };
+  const step = x => {
+    const k = x.r.opv, lists = partnerAllow(x.p);
+    if (k === "OP_ADS" && x.miss.length) return h(E.LinkButton, {size:"sm", onClick:()=>copyText(x.miss.join("\n"), `Copied the missing ${x.p.name} line${x.miss.length > 1 ? "s" : ""}`)}, "Copy line");
+    if ((k === "OP_CONN" || k === "OPT_ADS" || k === "OPT_APPR") && lists.length) return h(E.Stack, {direction:"row", gap:200, wrap:true}, lists.map(l => h(E.LinkButton, {key:l.id, size:"sm", onClick:()=>copyAndOpen([{d}], l, k !== "OP_CONN")}, `Open ${l.label || l.id}`)));
+    if (k === "OP_HP") return h(E.LinkButton, {size:"sm", onClick:()=>copySummary(x.p, [x.r])}, "Copy summary");
+    return null;
+  };
+  const actionCell = x => {
+    const k = x.r.opv;
+    let label;
+    if (k) label = h(E.Tooltip, {text:OPP[k].short + (x.wl ? ` Marked as added to the allow list by ${x.wl.byName || "someone"}, ${fmtDate(x.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[k].tone || "info"}, OPP[k].title + (x.wl && k === "OP_CONN" ? " · marked" : ""))));
+    else if (x.r.ign) label = h(E.Tooltip, {text:`${x.r.ign.reason}${x.r.ign.note ? " · " + x.r.ign.note : ""}`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, `Ignored until ${String(x.r.ign.expires).slice(0,10)}`)));
+    else if (x.r.rq > 0 && x.r.im > 0) label = h(E.StatusText, {status:"success"}, "Live");
+    else label = h("span", {style:{color:"var(--text-muted)"}}, "--");
+    const st = step(x);
+    return st ? h(E.Stack, {direction:"column", gap:50}, label, st) : label;
+  };
+  return h(E.Drawer, {open:true, title:d, onClose:close, width:760, actions:[h(E.Button, {key:"a", variant:"secondary", size:"sm", icon:"link", onClick:()=>window.open("https://" + encodeURI(d) + "/ads.txt", "_blank", "noopener")}, "Open ads.txt")]},
     h(E.Stack, {direction:"column", gap:500},
-      !crawl.crawled.has(d) && crawl.ok ? h(E.Alert, {status:"warning"}, "This domain isn't crawled yet. Add it to CrawlEX to check its ads.txt.") : null,
+      !crawl.crawled.has(d) && crawl.ok ? h(E.Alert, {status:"warning"}, "Not crawled by CrawlEX yet, so its ads.txt isn't checked.") : null,
       crawl.error[d] ? h(E.Alert, {status:"error", title:"ads.txt unreadable"}, crawl.error[d]) : null,
-      h(E.KeyValueList, {rows:dr.accts.map(([a,v]) => ({label:a, value:money(v)})).concat(dr.pl != null ? [{label:"Player loads (OVP supply)", value:int(dr.pl)}] : []).concat(dr.low ? [{label:"Low volume", value:"Under the revenue and player-load thresholds", tag:"Low", tagStatus:"info"}] : []), footer:{label:"Network revenue", value:money(dr.net), tone:"highlight"}}),
-      order.map(id => {
-        const c = comp[id], r = c.rows[dr.i !== undefined ? dr.i : c.rows.findIndex(x=>x.d===d)] || c.rows.find(x => x.d === d), p = c.p;
-        const lineRows = c.lines.map(l => {
-          let st = "Found", tone = "success";
-          if (!crawl.ok) { st = "Not checked"; tone = ""; }
-          else if (!crawl.crawled.has(d)) { st = "Not in CrawlEX"; tone = "error"; }
-          else if (crawl.error[d]) { st = "Error"; tone = "error"; }
-          else if (crawl.missing[l] && crawl.missing[l].has(d)) { st = "Missing"; tone = "error"; }
-          else if (crawl.invalid.has(d)) { st = "Found (invalid)"; tone = "warning"; }
-          return {label:l, value:h(E.StatusText, {status:tone||undefined}, st)};
-        });
-        const tip = apTooltip(id, r);
-        return h(E.Card, {key:id, title:p.name},
-          h(E.Stack, {direction:"column", gap:300},
-            (() => { const ig = ignoredBy(d, id, r.op); const op = ig ? "" : r.op;
-              if (op) return h("div", null, h(E.Tooltip, {text:oppHelp(op)}, h("span", {tabIndex:0}, h(E.Badge, {status:OPP[op].tone || "info"}, OPP[op].title))));
-              if (ig) return h("div", null, h(E.Badge, {status:"info"}, `Ignored until ${String(ig.expires).slice(0,10)}`));
-              return S.legacy && r.fl ? h("div", null, h(E.Badge, {status:FL[r.fl][1] === "info" ? "info" : FL[r.fl][1]}, FL[r.fl][0])) : null; })(),
-            h(E.SpecList, {rows:[...lineRows,
-              {label:"Approval", value:h(E.StatusText, {status:AP[r.ap][1]||undefined}, AP[r.ap][0])},
-              tip ? {label:"Approval detail", value:tip} : null,
-              {label:"Approval source", value: isSheet(p.approval.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(p.approval.sheetId)}`, size:"sm"}, `Sheet: ${p.approval.tab}`) : sourceText(p)},
-              {label:"Default allow list", value:allowLinks(p, "sm")},
-              wlOf(d, id) ? {label:"Allow list", value:`Marked as added by ${wlOf(d, id).byName || "someone"}, ${fmtDate(wlOf(d, id).at)}`} : null,
-              {label:"Connection", value:h(E.StatusText, {status:CN[r.cn][1]||undefined}, CN[r.cn][0])},
-              {label:"Ad requests / responses / impressions", value:`${int(r.rq)} / ${r.resp == null ? "--" : int(r.resp)} / ${int(r.im)}`},
-              {label:"Partner revenue", value:money(r.rev)}].filter(Boolean)})));
-      })));
+      h(E.KeyValueList, {rows:dr.accts.map(([a,v]) => ({label:a, value:money(v)})).concat(dr.pl != null ? [{label:"Player loads", value:int(dr.pl)}] : []).concat(dr.low ? [{label:"Low volume", value:"Yes", tag:"Low", tagStatus:"info"}] : []), footer:{label:"Network revenue", value:money(dr.net), tone:"highlight"}}),
+      h("div", {className:"ndr-drawer-tbl"}, h(E.Table, {density:"compact", framed:false, stickyFirstColumn:false, caption:`${d} by partner`, rows, columns:[
+        {key:"p", label:"Partner", render:x => h(E.Text, {variant:"strong"}, x.p.name)},
+        {key:"act", label:"Action", render:actionCell},
+        {key:"ads", label:"Ads.txt", render:adsCell},
+        {key:"ap", label:"Approval", render:x => status(AP, x.r.ap, apTooltip(x.id, x.r))},
+        {key:"rq", label:"Requests / imps", numeric:true, render:x => `${int(x.r.rq)} / ${int(x.r.im)}`},
+        {key:"rev", label:"Partner revenue", numeric:true, render:x => money(x.r.rev)}]}))));
 }
 
 ReactDOM.createRoot(document.getElementById("app")).render(h(App));

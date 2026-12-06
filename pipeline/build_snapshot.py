@@ -127,9 +127,9 @@ def compute_status(d, p, crawl, conn, appr_map):
 ACTIONABLE = ("RNC", "DISC", "NOADS", "SNI", "RV")
 
 OPP_TITLES = {
-    "OP_ADS": "Missing ads.txt", "OP_APPR": "Missing approval", "OP_CONN": "Missing connection",
-    "OP_REJ": "Rejected, high value", "OP_HP": "High potential, 0 imps",
-    "OPT_ADS": "No ads.txt, sending requests", "OPT_APPR": "No approval, sending requests",
+    "OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect",
+    "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps",
+    "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved",
 }
 
 

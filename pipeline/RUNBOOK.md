@@ -35,5 +35,5 @@ Large tool results are saved by Claude Code to a `tool-results/*.txt` file; copy
 2. `query` `runs` where createdAt <= latest.createdAt minus 6.5 days, order desc, limit 1 → `list` its parts into WEEKAGO (status docs only matter). If none, leave WEEKAGO empty.
 3. For each partner with approval mode upload/allowlist/statuscode: `get` `approvals/<id>` → `get` `approvals/<id>/versions/<activeVersion>` → save as `AP/version_<id>.json`.
 3b. Ignores: query the artifact collection `ignores` (all docs) and save each doc as JSON into IGN/ (status, expires, domain, partner, op are what matter).
-4. `python3 -I weekly_digest.py LATEST WEEKAGO AP DIGEST.md IGN` → prints a one-line summary. The digest lists new opportunity/optimization items per partner (skipping active ignores) and the top 10 Missing connection domains.
+4. `python3 -I weekly_digest.py LATEST WEEKAGO AP DIGEST.md IGN` → prints a one-line summary. The digest lists new opportunity/optimization items per partner (skipping active ignores) and the top 10 domains to connect.
 5. PushNotification with that line plus the artifact link.

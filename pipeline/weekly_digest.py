@@ -11,7 +11,7 @@ Writes a Markdown digest to OUT_MD and prints a one-line push summary.
 import glob, json, os, sys
 from datetime import datetime, timezone
 
-OPP = {"OP_ADS": "Missing ads.txt", "OP_APPR": "Missing approval", "OP_CONN": "Missing connection", "OP_REJ": "Rejected, high value", "OP_HP": "High potential, 0 imps", "OPT_ADS": "No ads.txt, sending requests", "OPT_APPR": "No approval, sending requests"}
+OPP = {"OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect", "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps", "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved"}
 
 
 def load(p):
@@ -66,7 +66,7 @@ def main():
         for d in new_op[:30]:
             md.append(f"- {d} ({acct.get(d, '')}): {OPP.get(op_of(st[d]), op_of(st[d]))}, ${rev.get(d, 0):,.0f} Network revenue")
         conn = sorted([d for d, s in live.items() if op_of(s) == "OP_CONN"], key=lambda d: -rev.get(d, 0))[:10]
-        md.append("**Top 10 Missing connection**" + ("" if conn else ": none"))
+        md.append("**Top 10 to connect**" + ("" if conn else ": none"))
         for d in conn:
             md.append(f"- {d} ({acct.get(d, '')}): ${rev.get(d, 0):,.0f}")
         md.append("")
