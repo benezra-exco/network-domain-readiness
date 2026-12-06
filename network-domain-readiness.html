@@ -250,14 +250,18 @@ async function readAllowLists(){
 }
 function allowKey(x){ return String(x || "").toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9]+/g, ""); }
 function partnerAllow(p){
-  if (!S.allow || !p) return [];
+  if (!p) return [];
+  /* Manual IDs in Partners & settings win; otherwise the Approval Logins sheet (col A name, col E IDs). */
+  const manual = parseAllowCell((p.allowListIds || []).join(","));
+  if (manual.length) return manual;
+  if (!S.allow) return [];
   const want = allowKey(p.allowListName || ALLOW_DEFAULT_NAME[p.id] || p.name);
   const row = S.allow.rows.find(r => allowKey(r.name) === want) || S.allow.rows.find(r => allowKey(r.name).startsWith(want) && !/old|notrelevant/.test(allowKey(r.name)));
   return row ? row.lists : [];
 }
 function allowLinks(p, size){
   const lists = partnerAllow(p);
-  if (!lists.length) return Txt("muted", S.allow ? `No allow list found for "${p.allowListName || ALLOW_DEFAULT_NAME[p.id] || p.name}" in the Approval Logins sheet. Set the name in Partners & settings.` : "Allow lists not read yet. Click Refresh approvals.");
+  if (!lists.length) return Txt("muted", S.allow ? `No allow list IDs set in Partners & settings and none found for "${p.allowListName || ALLOW_DEFAULT_NAME[p.id] || p.name}" in the Approval Logins sheet. Set the name in Partners & settings.` : "Allow lists not read yet. Click Refresh approvals.");
   return h(E.Stack, {direction:"row", gap:250, wrap:true, align:"center"}, lists.map(x => h(E.LinkButton, {key:x.id, href:ALLOW.url(x.id), size}, `Allow list ${x.id}${x.label ? " (" + x.label + ")" : ""}`)));
 }
 function wlId(d, pid){ return `${d}~${pid}`.replace(/[^A-Za-z0-9_\-.~:@+]/g, "_").slice(0, 190); }
@@ -1303,7 +1307,7 @@ function ConfigView(){
   const modeLabels = Object.values(MODES), modeOf = l => Object.keys(MODES).find(k => MODES[k] === l);
   const list = v => String(v||"").split(",").map(s=>s.trim()).filter(Boolean);
   const field = (p, label, key, hint, sub) => h(E.SettingRow, {label, hint}, h(E.TextField, {value: Array.isArray(sub ? p.approval[key] : p[key]) ? (sub ? p.approval[key] : p[key]).join(", ") : ((sub ? p.approval[key] : p[key]) || ""), width:320,
-    onChange:e => { const v = e.target.value; const arr = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes"].includes(key); if (sub) p.approval[key] = arr ? list(v) : v; else p[key] = arr ? list(v) : v; render(); }}));
+    onChange:e => { const v = e.target.value; const arr = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes","allowListIds"].includes(key); if (sub) p.approval[key] = arr ? list(v) : v; else p[key] = arr ? list(v) : v; render(); }}));
   const sspNames = (S.run && S.run.sspNames) || [];
   const groups = ed.map((p, i) => h(E.SettingsGroup, {key:p.id, title:p.name || "New partner", description:`Id: ${p.id}`, aside:h(E.Button, {variant:"ghost", size:"sm", icon:"delete", onClick:()=>{ ed.splice(i,1); render(); }}, "Remove")},
     field(p, "Display name", "name"),
@@ -1311,6 +1315,7 @@ function ConfigView(){
     field(p, "OVP demandType", "demandType", "Leave empty for any type"),
     field(p, "CrawlEX SSPs", "ssps", "Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
     field(p, "Allow list name", "allowListName", `Partner name in column A of the Approval Logins sheet. Empty = "${ALLOW_DEFAULT_NAME[p.id] || p.name}"`),
+    field(p, "Allow list IDs (override)", "allowListIds", "Comma separated, a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the Approval Logins sheet. In use now: " + (partnerAllow(Object.assign({}, p, {allowListIds:[]})).map(x => x.id).join(", ") || "none found")),
     h(E.SettingRow, {label:"Approval source"}, h(E.Select, {options:modeLabels, value:MODES[p.approval.mode], width:320, onChange:l => { p.approval = Object.assign({}, p.approval, {mode:modeOf(l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }})),
     isSheet(p.approval.mode) ? [field(p, "Sheet id", "sheetId", "The id from the sheet's URL", true), field(p, "Tab", "tab", null, true), field(p, "Domain column", "domainCol", "Column letter", true), field(p, p.approval.mode === "gsheet" ? "Status column" : "Reason column (optional)", "statusCol", "Column letter", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null,
     p.approval.mode === "statuscode" ? [field(p, "Approved codes", "approvedCodes", "Comma separated", true), field(p, "Rejected codes", "rejectedCodes", "Comma separated. Every other code means Needs review.", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
