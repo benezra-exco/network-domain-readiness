@@ -24,6 +24,9 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ex-spec__label{flex:0 1 45%;overflow-wrap:anywhere}
 .ex-spec__val{flex:1 1 55%;min-width:0;white-space:normal;text-align:right;overflow-wrap:anywhere}
 .ex-spec__val > *{justify-content:flex-end}
+.ex-tooltip__bubble{white-space:normal;width:max-content;max-width:320px;z-index:60;text-align:left}
+.ex-setrow .ex-tooltip__bubble{left:-12px;transform:none}
+.ex-setrow .ex-tooltip__bubble::after{left:20px}
 /* Partner cards: equal height, revenue footer pinned to the bottom */
 .ndr-pcard{display:flex;flex-direction:column;min-width:0}
 .ndr-pcard > .ex-card{flex:1}
@@ -1312,7 +1315,7 @@ function ConfigView(){
   const ed = S.edit || (S.edit = JSON.parse(JSON.stringify(partners())));
   const modeLabels = Object.values(MODES), modeOf = l => Object.keys(MODES).find(k => MODES[k] === l);
   const list = v => String(v||"").split(",").map(s=>s.trim()).filter(Boolean);
-  const field = (p, label, key, hint, sub) => h(E.SettingRow, {label, hint}, h(E.TextField, {value: Array.isArray(sub ? p.approval[key] : p[key]) ? (sub ? p.approval[key] : p[key]).join(", ") : ((sub ? p.approval[key] : p[key]) || ""), width:320,
+  const field = (p, label, key, hint, sub, placeholder) => h(E.SettingRow, {label, hint}, h(E.TextField, {placeholder, value: Array.isArray(sub ? p.approval[key] : p[key]) ? (sub ? p.approval[key] : p[key]).join(", ") : ((sub ? p.approval[key] : p[key]) || ""), width:320,
     onChange:e => { const v = e.target.value; const arr = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes","allowListIds"].includes(key); if (sub) p.approval[key] = arr ? list(v) : v; else p[key] = arr ? list(v) : v; render(); }}));
   const sspNames = (S.run && S.run.sspNames) || [];
   const groups = ed.map((p, i) => h(E.SettingsGroup, {key:p.id, title:p.name || "New partner", description:`Id: ${p.id}`, aside:h(E.Button, {variant:"ghost", size:"sm", icon:"delete", onClick:()=>{ ed.splice(i,1); render(); }}, "Remove")},
@@ -1320,8 +1323,9 @@ function ConfigView(){
     field(p, "OVP demandPartner", "demandPartner", "Comma separated, exactly as OVP names them (e.g. Indexexchange, Media.Net, Smart Adserver)"),
     field(p, "OVP demandType", "demandType", "Leave empty for any type"),
     field(p, "CrawlEX SSPs", "ssps", "Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
-    field(p, "Allow list name", "allowListName", `Partner name in column A of the Approval Logins sheet. Empty = "${ALLOW_DEFAULT_NAME[p.id] || p.name}"`),
-    field(p, "Allow list IDs (override)", "allowListIds", "Comma separated, a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the Approval Logins sheet. In use now: " + (partnerAllow(Object.assign({}, p, {allowListIds:[]})).map(x => x.id).join(", ") || "none found")),
+    field(p, "Allow list name", "allowListName", `Partner name in column A of the Approval Logins sheet. Leave empty to use "${ALLOW_DEFAULT_NAME[p.id] || p.name}".`, false, ALLOW_DEFAULT_NAME[p.id] || p.name),
+    (() => { const fromSheet = partnerAllow(Object.assign({}, p, {allowListIds:[]})).map(x => x.label && x.label !== String(x.id) && !/^allow list/i.test(x.label) ? `${x.label} ${x.id}` : String(x.id)).join(", ");
+      return field(p, "Allow list IDs (override)", "allowListIds", "Comma separated; a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the IDs from the Approval Logins sheet, shown in gray.", false, fromSheet ? fromSheet + " (from sheet)" : "None found in the sheet"); })(),
     h(E.SettingRow, {label:"Approval source"}, h(E.Select, {options:modeLabels, value:MODES[p.approval.mode], width:320, onChange:l => { p.approval = Object.assign({}, p.approval, {mode:modeOf(l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }})),
     isSheet(p.approval.mode) ? [field(p, "Sheet id", "sheetId", "The id from the sheet's URL", true), field(p, "Tab", "tab", null, true), field(p, "Domain column", "domainCol", "Column letter", true), field(p, p.approval.mode === "gsheet" ? "Status column" : "Reason column (optional)", "statusCol", "Column letter", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null,
     p.approval.mode === "statuscode" ? [field(p, "Approved codes", "approvedCodes", "Comma separated", true), field(p, "Rejected codes", "rejectedCodes", "Comma separated. Every other code means Needs review.", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
