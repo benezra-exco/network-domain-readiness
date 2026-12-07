@@ -65,14 +65,15 @@ const DEFAULT_PARTNERS = [
   {id:"triplelift",name:"TripleLift",demandPartner:["Triplelift"],demandType:[],ssps:["Triplelift"],approval:{mode:"gsheet_reject",sheetId:"15sU2pdmQST2ILAQTbDRpbWWk3godWYnlDrFQqTwOfEY",tab:"Rejected Domains",domainCol:"A",statusCol:"B"}},
   {id:"nexxen",name:"Nexxen (Unruly)",demandPartner:["Unruly"],demandType:[],ssps:["Unruly"],approval:{mode:"allowlist"}},
   {id:"pubmatic",name:"PubMatic oRTB",demandPartner:["Pubmatic"],demandType:["RTB"],ssps:["Pubmatic- oRTB"],approval:{mode:"upload"}},
-  {id:"index",name:"Index Exchange",demandPartner:["Indexexchange"],demandType:[],ssps:["Index oRTB","Index- Prebid"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
+  {id:"index",name:"Index Exchange oRTB",demandPartner:["Indexexchange"],demandType:["RTB"],ssps:["Index oRTB"],allowListIds:["oRTB WL 6501260"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
+  {id:"index-prebid",name:"Index Exchange Prebid",demandPartner:["Indexexchange"],demandType:["PREBID"],ssps:["Index- Prebid"],allowListIds:["Prebid WL 6501225"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
 ];
 const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500, rejectHigh:1000, highPotential:500, optMinRequests:20000};
 const GDA = {sheetId:"1MSFnHd49XcH6HXEGHvV4bPEFW7R5Qo_AHfC10IxlcqE", tab:"Ignored Domains - Tool"};
 /* Default allow lists (Cedato) per partner: "Ex.co - Approval Logins", column A = partner, column E = allow list IDs. Only A and E are read. */
 const ALLOW = {sheetId:"19z1vpX9y-FL_hWxub-8YuWBw1Aj8J7YYM4-uLuWzdxI", tab:"OVP - WEB (Seat - 368531133)", url:id => `https://dashboard.cedato.com/list/manage/${id}`};
-const ALLOW_DEFAULT_NAME = {triplelift:"Triplelift", nexxen:"Unruly", pubmatic:"Pubmatic", index:"Index Exchange", magnite:"Rubicon"};
+const ALLOW_DEFAULT_NAME = {triplelift:"Triplelift", nexxen:"Unruly", pubmatic:"Pubmatic", index:"Index Exchange", "index-prebid":"Index Exchange", magnite:"Rubicon"};
 const GDA_HEADER = ["Key","Domain","Demand partner","Opportunity","Reason","Note","Ignored by","Ignored at","Expires","Status","Updated by","Updated at"];
 const IGNORE_REASONS = ["Google can't be added","Partner doesn't monetize this GEO","Low US traffic","Outstream unit / not relevant","Partner declined","Publisher declined","Already in progress","Other"];
 const MODES = {
@@ -712,12 +713,14 @@ async function runPipeline(){
       crawlPart = {crawled:[...crawled].sort(), error, invalid:[...invalid].sort(), missing:Object.fromEntries(Object.entries(missing).map(([l,s])=>[l,[...s].sort()]))};
       sources.crawlex = {ok:true};
     } catch (e) { sources.crawlex = {ok:false, msg:mcpMsg(e)}; log(`  CrawlEX failed: ${mcpMsg(e)}`); }
-    const apprParts = {};
+    const apprParts = {}, sheetRead = {};
     for (const p of ps.filter(p => isSheet(p.approval.mode))) {
+      const key = sheetKey(p);
+      if (sheetRead[key]) { const o = sheetRead[key]; if (o.part) apprParts[p.id] = o.part; sources["gsheet_"+p.id] = o.part ? {ok:true} : {ok:false, msg:o.msg}; continue; }
       log(`Google Sheets: ${p.name} ${p.approval.mode === "gsheet_reject" ? "reject list" : "approvals"}`);
       try {
-        apprParts[p.id] = await readSheet(p); sources["gsheet_"+p.id] = {ok:true};
-      } catch (e) { sources["gsheet_"+p.id] = {ok:false, msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
+        apprParts[p.id] = await readSheet(p); sources["gsheet_"+p.id] = {ok:true}; sheetRead[key] = {part:apprParts[p.id]};
+      } catch (e) { sources["gsheet_"+p.id] = {ok:false, msg:mcpMsg(e)}; sheetRead[key] = {msg:mcpMsg(e)}; log(`  Failed: ${mcpMsg(e)}`); }
     }
     const id = new Date().toISOString().slice(0,16).replace(/[-:]/g,"") + "-manual-" + Math.random().toString(36).slice(2,6);
     const meta = {id, createdAt:new Date().toISOString(), trigger:"manual", window:w, sources, partners:ps, sspNames,
@@ -778,6 +781,8 @@ async function readExcelTab(a){
   const rg = XLSX.utils.decode_range(ws["!ref"]); rg.s.c = 0; rg.s.r = 0;
   return XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:"", range:XLSX.utils.encode_range(rg)});
 }
+/* Partners that share one approval sheet (Index oRTB and Prebid) read it once and refresh together. */
+const sheetKey = p => { const a = p.approval; return [a.mode, a.sheetId, a.tab, a.domainCol, a.statusCol || ""].join("|"); };
 async function readSheet(p){
   const a = p.approval;
   const last = [a.domainCol, a.statusCol || a.domainCol].sort((x,y)=>colIndex(y)-colIndex(x))[0];
@@ -791,13 +796,15 @@ async function readSheet(p){
 /* Re-reads the approval sheet(s) into the latest run, recomputes that partner's status, and leaves OVP/CrawlEX data untouched. */
 async function refreshApprovals(onlyPid){
   if (!S.mcp || !S.db || !S.run || S.refreshing) return;
-  const targets = partners().filter(p => isSheet(p.approval.mode) && (!onlyPid || p.id === onlyPid));
+  const only = onlyPid && partners().find(p => p.id === onlyPid);
+  const targets = partners().filter(p => isSheet(p.approval.mode) && (!onlyPid || p.id === onlyPid || (only && isSheet(only.approval.mode) && sheetKey(p) === sheetKey(only))));
   if (!targets.length && onlyPid) { toast("Uploaded files are already live. Only Google Sheet sources need a refresh."); return; }
   S.refreshing = onlyPid || "all"; render();
   let run = S.run; const ok = [], failed = [];
+  const read = {};
   for (const p of targets) {
     try {
-      const part = await readSheet(p);
+      const part = await (read[sheetKey(p)] ||= readSheet(p));
       await S.db.doc(`runs/${run.id}/parts/appr_${p.id}`).set(part);
       S.parts["appr_"+p.id] = part; S._comp = null;
       const st = {}; for (const r of computed()[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}|${r.op}`;
