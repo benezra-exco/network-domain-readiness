@@ -56,8 +56,26 @@ def col_index(letter):
     return n - 1
 
 
-def canon(raw):
+CANON_WORD = {"A": "Approved", "R": "Rejected", "P": "Pending", "F": "Failed"}
+VAL_KEYS = ("A", "R", "P", "F", "NS")
+
+
+def val_list(vals, k):
+    return [str(x).strip().lower() for x in ((vals or {}).get(k) or []) if str(x).strip()]
+
+
+def is_skip(raw, vals):
     l = (raw or "").strip().lower()
+    return l.startswith("duplicate") or (bool(l) and l in val_list(vals, "skip"))
+
+
+def canon(raw, vals=None):
+    """Mirrors canon() in the page. vals = partner approval.values (exact values per status, set in Settings)."""
+    l = (raw or "").strip().lower()
+    if vals and l:
+        for k in VAL_KEYS:
+            if l in val_list(vals, k):
+                return k
     if not l:
         return "NS"
     if l.startswith("approv") or l == "live" or l.startswith("ready to go live") or l in ("v", "✓", "✔", "✅", "yes", "y", "ok"):
@@ -158,15 +176,22 @@ def compute_status(d, p, crawl, conn, appr_map, dist=None):
     elif mode == "gsheet_reject":
         ap = "R" if d in appr_map else "NRJ"
     elif mode == "gsheet":
-        ap = canon(appr_map[d]) if d in appr_map else "NS"
+        vals = p["approval"].get("values")
+        ap = canon(appr_map[d], vals) if d in appr_map and not is_skip(appr_map[d], vals) else "NS"
     elif mode == "statuscode":
         mix = parse_mix((dist or {}).get(d))
         if mix:
             ap = code_approval(mix, code_rules(p))
         else:
             ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NCD"
-    else:  # upload: stored as "<code>" or "<code>|<raw text>"
-        ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NS"
+    else:  # upload: stored as "<code>" or "<code>|<raw text>"; re-read the raw text with the partner's status values
+        if d in appr_map:
+            code, _, raw = appr_map[d].partition("|")
+            raw = raw or CANON_WORD.get(code, "")
+            vals = p["approval"].get("values")
+            ap = (canon(raw, vals) if not is_skip(raw, vals) else "NS") if raw else code
+        else:
+            ap = "NS"
     c = conn.get(d, (0, 0, 0, 0))
     rq, im, rev = c[0], c[1], c[2]
     has_resp = len(c) > 3
@@ -389,9 +414,10 @@ def main():
                     if len(r) > di and str(r[di]).strip():
                         d = norm(r[di])
                         v = (str(r[si]).strip() if len(r) > si else "") or ("Rejected" if mode == "gsheet_reject" else "")
-                        if d in m and (not v or v.lower().startswith("duplicate")):
+                        vals = p["approval"].get("values")
+                        if d in m and (not v or is_skip(v, vals)):
                             continue  # later rows win, unless they add nothing
-                        m[d] = "" if v.lower().startswith("duplicate") else v
+                        m[d] = "" if is_skip(v, vals) else v
                 part_appr[p["id"]] = {"map": m, "rows": len(vals) - 1}
                 sources[f"gsheet_{p['id']}"] = {"ok": True}
             else:

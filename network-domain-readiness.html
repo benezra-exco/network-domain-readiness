@@ -216,8 +216,14 @@ function norm(x){
   x = x.split("/")[0].split("?")[0].split("#")[0].split(":")[0];
   return x.startsWith("www.") ? x.slice(4) : x;
 }
-function canon(raw){
+/* Status values a partner's approval file uses. vals = p.approval.values = {A:[…], R:[…], P:[…], F:[…], NS:[…], skip:[…]}:
+   exact values (any case) set per partner in Settings; they win over the built-in words below. */
+const VAL_KEYS = ["A","R","P","F","NS"];
+const valList = (vals, k) => ((vals && vals[k]) || []).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+function isSkipVal(raw, vals){ const l = String(raw||"").trim().toLowerCase(); return /^duplicate/.test(l) || (!!l && valList(vals, "skip").includes(l)); }
+function canon(raw, vals){
   const l = String(raw||"").trim().toLowerCase();
+  if (vals) for (const k of VAL_KEYS) if (l && valList(vals, k).includes(l)) return k;
   if (!l) return "NS";
   if (l.startsWith("approv") || l === "live" || l.startsWith("ready to go live") || ["v","✓","✔","✅","yes","y","ok"].includes(l)) return "A";
   if (["x","✗","✘","❌","no","n"].includes(l)) return "R";
@@ -228,7 +234,7 @@ function canon(raw){
 }
 const CANON_WORD = {A:"Approved",R:"Rejected",P:"Pending",F:"Failed"};
 function decodeAppr(v){ if (v == null) return null; const i = v.indexOf("|"); return i < 0 ? {c:v, raw:""} : {c:v.slice(0,i), raw:v.slice(i+1)}; }
-function encodeAppr(raw){ const c = canon(raw); const t = String(raw).trim(); return (CANON_WORD[c] === t) ? c : c + "|" + t; }
+function encodeAppr(raw, vals){ const c = canon(raw, vals); const t = String(raw).trim(); return (CANON_WORD[c] === t) ? c : c + "|" + t; }
 function colIndex(letter){ let n=0; for (const ch of String(letter||"A").trim().toUpperCase()) n = n*26 + (ch.charCodeAt(0)-64); return n-1; }
 function globRe(p){ return new RegExp("^" + p.trim().toLowerCase().replace(/[.+^${}()|[\]\\]/g,"\\$&").replace(/\*/g,".*").replace(/\?/g,".") + "$"); }
 function fmtDate(iso){ try { return new Date(iso).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); } catch { return iso; } }
@@ -277,9 +283,9 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   if (mode === "not_required") ap = "NR";
   else if (mode === "allowlist") ap = v ? "A" : "NA";
   else if (mode === "gsheet_reject") { ap = v != null ? "R" : "NRJ"; if (v && v !== "Rejected") apRaw = v; }
-  else if (mode === "gsheet") { if (v == null) ap = "NS"; else { ap = canon(v); apRaw = v; } }
+  else if (mode === "gsheet") { if (v == null || isSkipVal(v, p.approval.values)) ap = "NS"; else { ap = canon(v, p.approval.values); apRaw = v; } }
   else if (mode === "statuscode") { mix = codeMix(p.id, d); if (mix) { ap = codeApproval(mix, codeRules(p)); apRaw = mixText(mix); } else if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
-  else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
+  else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v), raw = dv.raw || CANON_WORD[dv.c] || ""; ap = raw && !isSkipVal(raw, p.approval.values) ? canon(raw, p.approval.values) : raw ? "NS" : dv.c; apRaw = dv.raw; } }
   const c = conn[d] || [0,0,0,0];
   const rq = c[0]||0, im = c[1]||0, rev = c[2]||0, hasResp = c.length > 3, resp = hasResp ? (c[3]||0) : null;
   const cn = im > 0 ? "L" : rq > 0 ? (!hasResp ? "R" : resp > 0 ? "RS" : "RQ") : "N";
@@ -501,7 +507,7 @@ function go(view){ const m = document.querySelector(".ndr-main"); if (m) m.scrol
 
 /* ============================ writes ============================ */
 function writeErr(e){ const c = e && e.code; toast(c === "invalid_argument" ? "You don't have permission to change this page's data. Ask the owner for Contributor access." : c === "quota_exceeded" ? "Storage is full. Ask the owner to prune old runs." : "Couldn't save (" + (c||"error") + "). Try again.", "error"); }
-async function writeConfig(list){ try { await S.db.doc("config/partners").set({partners:list, updatedAt:new Date().toISOString(), updatedBy:S.me||null}); S.edit = null; toast("Partners saved"); } catch (e) { writeErr(e); } }
+async function writeConfig(list){ try { await S.db.doc("config/partners").set({partners:list, updatedAt:new Date().toISOString(), updatedBy:S.me||null}); S.edit = null; S._vd = null; toast("Partners saved"); } catch (e) { writeErr(e); } }
 async function savePartners(){
   const list = S.edit.map(p => ({...p, id: p.id.startsWith("new-") ? slug(p.name) + "-" + p.id.slice(4) : p.id}));
   const bad = list.find(p => !p.name || !p.demandPartner.length || !p.ssps.length);
@@ -550,7 +556,7 @@ async function saveUpload(){
   const pd = S.pending; const p = partners().find(x => x.id === pd.pid); const mode = p.approval.mode;
   let map = {}, dist = null;
   if (mode === "statuscode") ({map, dist} = buildStatusCodeMap(pd, p));
-  else for (const r of pd.rows) { const d = norm(r[pd.domainIdx]); if (!d) continue; map[d] = mode === "allowlist" ? "A" : encodeAppr(r[pd.statusIdx]); }
+  else for (const r of pd.rows) { const d = norm(r[pd.domainIdx]); if (!d) continue; map[d] = mode === "allowlist" ? "A" : encodeAppr(r[pd.statusIdx], p.approval.values); }
   const counts = {}; for (const v of Object.values(map)) { const c = v.split("|")[0]; counts[c] = (counts[c]||0)+1; }
   let note = "";
   if (JSON.stringify({map, dist}).length > 230000) {
@@ -878,8 +884,8 @@ async function readSheet(p){
   for (const r of vals.slice(1)) {
     if (!(r.length > di && String(r[di]).trim())) continue;
     const d = norm(r[di]), v = (r.length > si ? String(r[si]).trim() : "") || (a.mode === "gsheet_reject" ? "Rejected" : "");
-    if (d in m && (!v || /^duplicate/i.test(v))) continue;
-    m[d] = /^duplicate/i.test(v) ? "" : v;
+    if (d in m && (!v || isSkipVal(v, a.values))) continue;
+    m[d] = isSkipVal(v, a.values) ? "" : v;
   }
   return {map:m, rows:vals.length-1, readAt:new Date().toISOString()};
 }
@@ -1577,6 +1583,18 @@ function AccountsView(){
     h(E.Table, {rows:list, columns:cols, minWidth:1400, density:"compact", defaultSort:{key:"net", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh", caption:"Accounts"}));
 }
 
+/* Status values found in a partner's latest approval data, most common first, each with what it reads as. */
+function valuesFound(p){
+  const mode = p.approval.mode, map = partnerApprovalMap(p); if (!map || !(mode === "gsheet" || mode === "upload")) return [];
+  const vals = p.approval.values, cnt = new Map();
+  for (const v of Object.values(map)) {
+    let raw = v; if (mode === "upload") { const dv = decodeAppr(v); raw = dv.raw || CANON_WORD[dv.c] || ""; }
+    raw = String(raw||"").trim(); cnt.set(raw, (cnt.get(raw)||0) + 1);
+  }
+  return [...cnt.entries()].sort((x,y) => y[1]-x[1]).map(([raw, n]) => ({raw, n, as: !raw || isSkipVal(raw, vals) ? "NS" : canon(raw, vals)}));
+}
+const valuesText = (p, max) => { const f = valuesFound(p); if (!f.length) return "--"; const t = f.slice(0, max || 8).map(x => `${x.raw || "(empty)"} ${int(x.n)} → ${AP[x.as][0]}`).join(" · "); return f.length > (max || 8) ? t + ` · +${f.length - (max || 8)} more` : t; };
+
 /* ---------- approvals ---------- */
 function ApprovalsView(){
   const doms = new Set(domainRows().map(r=>r.d));
@@ -1593,7 +1611,8 @@ function ApprovalsView(){
           {label:"Rows read", value: part ? int(part.rows) : "Not read yet"},
           {label:"Last read", value: part ? fmtDate(part.readAt || S.run.createdAt) : "--"},
           {label:"Distinct domains", value:int(keys.length)},
-          {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} in Network list)` : "--"}]}),
+          {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} in Network list)` : "--"},
+          mode === "gsheet" && part ? {label:"Status values", value:valuesText(p)} : null].filter(Boolean)}),
         !part ? h(E.Alert, {status:"info"}, "This sheet is read on every run. Refresh it to read it now.") : null,
         h("div", null, h(E.Button, {variant:"secondary", size:"sm", loading:S.refreshing === p.id || S.refreshing === "all", disabled:!!S.refreshing || !S.mcp || !S.run || S.canWrite === false, title:"Re-read this sheet and update this partner's approvals. OVP and CrawlEX data stay as they are.", onClick:()=>refreshApprovals(p.id)}, "Refresh from sheet")));
     } else {
@@ -1609,6 +1628,7 @@ function ApprovalsView(){
           {label:"Uploaded", value:`${fmtDate(meta.uploadedAt)} by ${nameOf(meta)}`},
           {label:"Rows", value:int(meta.rowCount)},
           {label:"Match rate", value: keys.length ? `${(100*match/keys.length).toFixed(1)}% (${int(match)} of ${int(keys.length)} in Network list)` : "--"},
+          mode === "upload" ? {label:"Status values", value:valuesText(p)} : null,
           mode === "statuscode" && meta.counts ? {label:"Domains by result", value:Object.entries(meta.counts).map(([k,n]) => `${AP[k] ? AP[k][0] : k} ${int(n)}`).join(" · ")} : null,
           daysAgo(meta.uploadedAt) > 14 ? {label:"Age", value:`${daysAgo(meta.uploadedAt)} days (stale)`, badge:"Stale"} : null].filter(Boolean)})
         : h(E.Alert, {status:"warning"}, `No file uploaded yet. Every domain shows as ${mode === "allowlist" ? "Not on allowlist" : mode === "statuscode" ? "No code yet" : "Not submitted"}.`),
@@ -1634,7 +1654,7 @@ function MappingStep(p, pd){
   const preview = pd.rows.slice(0,5).map((r,i) => ({id:i, d:r[pd.domainIdx], s:r[pd.statusIdx], q:r[pd.reqIdx]}));
   let readsAs = "";
   if (mode === "statuscode") { const {map} = buildStatusCodeMap(pd, p); const c = {}; for (const v of Object.values(map)) { const k = v.split("|")[0]; c[k] = (c[k]||0)+1; } readsAs = `${int(Object.keys(map).length)} domains: ` + Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
-  else if (mode === "upload") { const c = {}; for (const r of pd.rows) { const k = canon(r[pd.statusIdx]); c[k] = (c[k]||0)+1; } readsAs = Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
+  else if (mode === "upload") { const c = {}; for (const r of pd.rows) { const k = isSkipVal(r[pd.statusIdx], p.approval.values) ? "NS" : canon(r[pd.statusIdx], p.approval.values); c[k] = (c[k]||0)+1; } readsAs = Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
   else readsAs = `${int(pd.rows.length)} domains on the allowlist`;
   const cols = [{key:"d", label:"Domain"}];
   if (mode !== "allowlist") cols.push({key:"s", label:"Status"});
@@ -1645,6 +1665,20 @@ function MappingStep(p, pd){
       h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:preview, columns:cols}),
       Txt("muted", "Reads as: " + readsAs),
       h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", size:"sm", onClick:saveUpload}, "Save as active version"), h(E.Button, {variant:"secondary", size:"sm", onClick:()=>{ S.pending = null; render(); }}, "Cancel"))));
+}
+
+/* Per-partner status values: which exact values in the approval file mean what. */
+const VAL_FIELDS = [["A","Means Approved","e.g. V, Yes, Live"],["R","Means Rejected","e.g. X, No, Declined"],["P","Means Pending","e.g. Sent, In progress"],["F","Means Failed",""],["NS","Means Not submitted",""],["skip","Ignore rows with","e.g. Duplicate value. An earlier row for the domain counts instead"]];
+function StatusValueFields(p){
+  const vals = p.approval.values || {}, list = v => String(v||"").split(",").map(x=>x.trim()).filter(Boolean);
+  const found = valuesFound(p);
+  return [
+    h(E.SettingRow, {key:"vf", label:"Status values in the file", hint:"From the last read. Set the values below to change what they read as.", stacked:true},
+      found.length ? h(E.Stack, {direction:"row", gap:250, wrap:true}, found.slice(0, 20).map(x => h(E.Badge, {key:x.raw, status:AP[x.as][1] || "neutral"}, `${x.raw || "(empty)"} · ${int(x.n)} → ${AP[x.as][0]}`)), found.length > 20 ? Txt("muted", `+${found.length - 20} more`) : null)
+        : Txt("muted", "Not read yet")),
+    ...VAL_FIELDS.map(([k, label, ph]) => h(E.SettingRow, {key:"v"+k, label, hint: k === "A" ? "Comma separated, exact values, any case. They win over the built-in words (Approved, Live, V, ✓, Yes → Approved; Pending, Submitted, In review → Pending; Failed → Failed; anything else → Rejected)." : null},
+      h(E.TextField, {placeholder:ph, width:320, value:(S._vd || {})[p.id+"|"+k] ?? (vals[k]||[]).join(", "), onChange:e => { (S._vd || (S._vd = {}))[p.id+"|"+k] = e.target.value; const v = list(e.target.value); const nv = Object.assign({}, p.approval.values || {}); if (v.length) nv[k] = v; else delete nv[k]; p.approval = Object.assign({}, p.approval, {values:nv}); render(); }})))
+  ];
 }
 
 /* ---------- settings ---------- */
@@ -1671,7 +1705,8 @@ function ConfigView(){
       field(p, "Submit for approval: codes 15 + 63 share over (%)", "pctUrl", null, true, "20"),
       field(p, "Check traffic quality: codes 17 + 18 + 62 share over (%)", "pctBots", "Magnite's own docs say to act over 5%", true, "5"),
       field(p, "Escalate throttling: codes 55 + 64 share over (%)", "pctThrottle", "Also needs Network revenue over the high-potential amount in run settings", true, "80"),
-      field(p, "Rejected codes", "rejectedCodes", "Comma separated. Any share of these = Rejected.", true, "21")].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
+      field(p, "Rejected codes", "rejectedCodes", "Comma separated. Any share of these = Rejected.", true, "21")].map((x,k)=>h(React.Fragment,{key:k},x)) : null,
+    p.approval.mode === "gsheet" || p.approval.mode === "upload" ? StatusValueFields(p) : null));
   const daysRef = {v:S.settings.windowDays || 7}, exRef = {v:(S.settings.exclude||[]).join("\n")};
   return h(E.Stack, {direction:"column", gap:500},
     h(E.SettingsSection, {title:"Partners"},
@@ -1679,7 +1714,7 @@ function ConfigView(){
       h(E.Stack, {direction:"row", gap:250},
         h(E.Button, {variant:"secondary", icon:"plus", onClick:()=>{ ed.push({id:"new-"+Math.random().toString(36).slice(2,6), name:"", demandPartner:[], demandType:[], ssps:[], approval:{mode:"not_required"}}); render(); }}, "Add partner"),
         h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:savePartners}, "Save partners"),
-        h(E.Button, {variant:"ghost", onClick:()=>{ S.edit = null; render(); }}, "Discard changes"))),
+        h(E.Button, {variant:"ghost", onClick:()=>{ S.edit = null; S._vd = null; render(); }}, "Discard changes"))),
     h(E.SettingsSection, {title:"Run settings"},
       h(E.SettingsGroup, {title:"Window and exclusions"},
         h(E.SettingRow, {label:"Window (last N full days, UTC)"}, h(E.TextField, {type:"number", defaultValue:String(daysRef.v), width:120, onChange:e => { daysRef.v = e.target.value; S._days = e.target.value; }})),
