@@ -1177,17 +1177,19 @@ function ActionCard(p, k, rows, selRows, s, label){
     lists.map(x => ({label:`Allow list ${x.id}${x.label ? " · " + x.label : ""}`, icon:"link", onClick:()=>copyAndOpen(use, x, remove)})));
   else if (allowAct) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, title:"No allow list found for this partner. Set it in Settings.", onClick:()=>copyDomains(use)}, "Copy domains");
   else if (k === "OP_HP") primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copySummary(p, use)}, "Copy summary for partner");
-  else primary = h(E.Button, {variant:k ? "primary" : "secondary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, (k ? ({OP_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] : "Export") + " (.xlsx)");
+  else primary = h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, (k ? ({OP_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] : "Export") + " (.xlsx)");
   if (k === "OP_CONN") primary = h(E.Tooltip, {text:"FYI: domains on dedicated tags go to their dedicated allow list, not the default."}, h("span", {style:{display:"inline-flex"}}, primary));
   const xlsxIsPrimary = !k || ["OP_ADS","OP_APPR","OP_REJ"].includes(k);
   const marked = selRows.filter(r => r.wl);
-  const more = MenuBtn("more-" + p.id, open => h(E.Button, {variant:"secondary", size:"sm", icon:"options", onClick:open}, "More"), [
-    k === "OP_CONN" || (!k && n) ? {label:n ? `Mark ${n} as added to allow list` : "Mark as added (tick rows first)", icon:"check", disabled:!n || ro, onClick:()=>markAllowList(p, selRows, true)} : null,
-    marked.length ? {label:`Unmark ${marked.length} from allow list`, icon:"restart", disabled:ro, onClick:()=>markAllowList(p, marked, false)} : null,
+  const B = (it) => it && h(E.Button, {key:it.label, variant:it.variant || "secondary", size:"sm", icon:it.icon, disabled:it.disabled, title:it.title, onClick:it.onClick}, it.label);
+  const copyIsPrimary = allowAct && !lists.length;
+  const more = [
+    k === "OP_CONN" || (!k && n) ? {label:n ? `Mark ${n} as added` : "Mark as added", title:n ? "Mark the selected domains as added to the allow list" : "Tick rows first", icon:"check", disabled:!n || ro, onClick:()=>markAllowList(p, selRows, true)} : null,
+    marked.length ? {label:`Unmark ${marked.length}`, title:"Remove the allow-list mark", icon:"restart", variant:"ghost", disabled:ro, onClick:()=>markAllowList(p, marked, false)} : null,
+    copyIsPrimary ? null : {label:"Copy domains", icon:"duplicate", disabled:none, onClick:()=>copyDomains(use)},
     xlsxIsPrimary ? null : {label:"Export .xlsx", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)},
     {label:"Export .txt", icon:"download", disabled:none || !S.downloads, onClick:()=>exportTxt(p, use, lbl)},
-    {label:"Copy domains", icon:"duplicate", disabled:none, onClick:()=>copyDomains(use)},
-    {label:n ? `Ignore ${n} selected` : "Ignore all in this list", icon:"cancel", disabled:none || ro, onClick:()=>openIgnore(p, use)}]);
+    {label:n ? `Ignore ${n}` : "Ignore all", title:n ? "Ignore the selected domains" : "Ignore every domain in this list", icon:"cancel", variant:"ghost", disabled:none || ro, onClick:()=>openIgnore(p, use)}].map(B);
   const title = `${k ? OPP[k].title : (label || "All domains")} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`;
   return h(E.Card, null,
     h("div", {className:"ndr-actbar"},
@@ -1196,7 +1198,7 @@ function ActionCard(p, k, rows, selRows, s, label){
         k ? Txt("muted", OPP[k].short) : null),
       h("div", {className:"ndr-actbar__acts"},
         n ? h("span", {className:"ndr-actbar__sel"}, `${int(n)} selected`, h(E.LinkButton, {onClick:()=>{ S.sel[p.id] = []; render(); }}, "Clear")) : null,
-        primary, more)));
+        primary, ...more)));
 }
 function SourcesNote(p, c){
   const a = p.approval;
@@ -1256,9 +1258,8 @@ function NewDomainsView(){
         h("div", {className:"ndr-actbar__acts"},
           selRows.length ? h("span", {className:"ndr-actbar__sel"}, `${int(selRows.length)} selected`, h(E.LinkButton, {onClick:()=>{ S.newSel = []; render(); }}, "Clear")) : null,
           h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:!use.length, onClick:()=>exportNew(use)}, "Export (.xlsx)"),
-          MenuBtn("more-new", open => h(E.Button, {variant:"secondary", size:"sm", icon:"options", onClick:open}, "More"), [
-            {label:"Export .txt", icon:"download", disabled:!use.length, onClick:()=>exportTxt(pseudo, use, selRows.length ? "selected" : "")},
-            {label:"Copy domains", icon:"duplicate", disabled:!use.length, onClick:()=>copyDomains(use)}])))),
+          h(E.Button, {variant:"secondary", size:"sm", icon:"duplicate", disabled:!use.length, onClick:()=>copyDomains(use)}, "Copy domains"),
+          h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!use.length, onClick:()=>exportTxt(pseudo, use, selRows.length ? "selected" : "")}, "Export .txt")))),
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.newQ, onSearch:e => { S.newQ = e && e.target ? e.target.value : ""; render(); }},
       h(E.Toggle, {label:`Hide under $${int(minRev)} (30 days)`, checked:S.hideLow, onChange:v => { S.hideLow = v; render(); }})),
     h(E.Table, {rows, columns:cols, minWidth:1400, density:"compact", caption:"New domains", defaultSort:{key:"rev", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh",
