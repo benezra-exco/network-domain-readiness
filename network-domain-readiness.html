@@ -1006,7 +1006,7 @@ function OverviewView(){
     for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; rev += r.rev; }
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
     const hasCodes = p.approval.mode === "statuscode", mgN = MG_KEYS.reduce((a, k) => a + cnt[k], 0);
-    const mgLink = hasCodes && mgN ? h(E.Tooltip, {text:`${MG_TITLES.join(", ")}. Open to see each.`}, h("span", {style:{display:"inline-flex"}}, h(E.LinkButton, {onClick:()=>openFiltered(p.id, "op", MG_TITLES)}, `${int(mgN)} status code issues`))) : null;
+    const mgBadge = hasCodes && mgN ? h(E.Tooltip, {text:`Status code issues: ${MG_KEYS.map(k => `${OPP[k].title} ${cnt[k]}`).join(", ")}. Click to open.`}, h("button", {type:"button", className:"ndr-fresh", style:{marginLeft:0}, onClick:()=>openFiltered(p.id, "op", MG_TITLES)}, h(E.Badge, {status:"warning"}, `${int(mgN)} code issues`))) : null;
     const cr = codeRules(p);
     const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : k === "MG_SETUP" ? ` (${cr.setup}%+ of requests)` : k === "MG_ADS" ? ` (${cr.ads}%+ of requests)` : k === "MG_THR" ? ` (${cr.thr}%+ of requests, over $${int(t.hp)})` : k === "MG_IVT" ? ` (${cr.bots}%+ of requests)` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
@@ -1017,10 +1017,10 @@ function OverviewView(){
       h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         h(E.Stack, {direction:"row", gap:300, align:"center"},
           h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
-          h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
+          h(E.Stack, {direction:"column", gap:50}, h(E.Stack, {direction:"row", gap:200, align:"center", wrap:true}, h(E.Text, {variant:"title"}, p.name), mgBadge), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
         h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...ks.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...ks.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
-        ign || mgLink ? h(E.Stack, {direction:"row", gap:400, wrap:true, align:"center"}, mgLink, ign ? h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`) : null) : null)));
+        ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
   });
   const nd = newDomainRows(), ndBig = nd.filter(r => r.rev >= (+S.settings.lowRevenue || 10));
   return h(E.Stack, {direction:"column", gap:500},
