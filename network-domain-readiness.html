@@ -615,6 +615,24 @@ async function crawlRows(T, lines, status, label, onRow){
     off = r.next_offset; pages++;
   }
 }
+/* Backup: a source that fails keeps its last good data. Copy that part from the newest earlier run that read it (or itself carried it),
+   and mark the source stale with the date the data was actually read. The run then costs the same storage as a healthy one. */
+const BACKUP_PARTS = ps => [["crawl","crawlex","CrawlEX"], ["supply","ovp_supply","OVP player loads"], ["newdoms","ovp_new","OVP new domains"],
+  ...ps.map(p => ["conn_"+p.id, "ovp_"+p.id, `OVP ${p.name}`]), ...ps.filter(p => isSheet(p.approval.mode)).map(p => ["appr_"+p.id, "gsheet_"+p.id, `${p.name} sheet`])];
+async function keepLastGood(ps, parts, sources){
+  for (const [name, key, label] of BACKUP_PARTS(ps)) {
+    const s = sources[key]; if (!s || s.ok !== false || parts[name]) continue;
+    const prev = (S.runs || []).find(r => (r.parts || []).includes(name) && !(r.sources && r.sources[key] && r.sources[key].ok === false));
+    if (!prev) { log(`  ${label}: no earlier data to fall back on`); continue; }
+    try {
+      const d = await S.db.doc(`runs/${prev.id}/parts/${name}`).get(); if (!d.exists) continue;
+      const ps0 = (prev.sources && prev.sources[key]) || {}, st = ps0.stale || {};
+      const from = st.from || ps0.refreshedAt || prev.createdAt;
+      parts[name] = d.data(); sources[key] = {ok:true, stale:{from, run:st.run || prev.id, msg:s.msg || "failed"}};
+      log(`  ${label}: kept the last good data from ${fmtDate(from)}`);
+    } catch (e) { console.warn("backup", name, e); }
+  }
+}
 async function runPipeline(){
   if (S.running || !S.mcp || !S.db) return;
   S.running = true; S.progress = []; render();
@@ -710,6 +728,7 @@ async function runPipeline(){
     if (crawlPart) parts.crawl = crawlPart;
     for (const [pid,c] of Object.entries(conn)) parts["conn_"+pid] = {rows:c};
     for (const [pid,a] of Object.entries(apprParts)) parts["appr_"+pid] = a;
+    await keepLastGood(ps, parts, sources);
     const saved = {run:S.run, parts:S.parts}; S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     const comp = computed();
     for (const p of ps) {
@@ -728,7 +747,7 @@ async function runPipeline(){
     toast("Run saved");
   } catch (e) {
     log("Run failed: " + (e && e.code ? mcpMsg(e) : (e && e.message) || e));
-    toast("Run failed. Nothing was saved.", "error");
+    toast(S.run ? `Run failed. Still showing the run from ${fmtDate(S.run.createdAt)}.` : "Run failed. Nothing was saved.", "error");
   } finally { S.running = false; render(); }
 }
 
@@ -982,15 +1001,23 @@ function runLine(){
   return `${fmtWindow(r.window)} · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue`;
 }
 /* One chip instead of the badge row: green when every source read fine, otherwise says what's off. Click = Data sources. */
+function srcName(k){
+  if (k === "crawlex") return "CrawlEX"; if (k === "ovp_supply") return "OVP player loads"; if (k === "ovp_new") return "OVP new domains";
+  const p = partners().find(x => k === "ovp_"+x.id || k === "gsheet_"+x.id);
+  return p ? (k.startsWith("ovp_") ? "OVP " + p.name : p.name + " sheet") : k.replace(/^ovp_/, "OVP ").replace(/^gsheet_/, "Sheet ");
+}
+/* Text for a source that failed this run and kept its last good data. */
+const staleText = v => `Last read failed, showing data from ${fmtDate(v.stale.from)}`;
+const staleOf = k => { const v = S.run && S.run.sources && S.run.sources[k]; return v && v.stale ? v.stale : null; };
 function sourceIssues(){
   const r = S.run, s = r.sources || {}, out = [];
-  for (const [k, v] of Object.entries(s)) if (v && v.ok === false) out.push(`${k.replace(/^ovp_/, "OVP ").replace(/^gsheet_/, "Sheet ")}: ${v.msg || "failed"}`);
+  for (const [k, v] of Object.entries(s)) if (v && v.ok === false) out.push(`${srcName(k)}: ${v.msg || "failed"}`); else if (v && v.stale) out.push(`${srcName(k)}: ${staleText(v)}`);
   for (const p of partners()) if (isUpload(p.approval.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(`${p.name}: no approval file`); else if (m && daysAgo(m.uploadedAt) > 14) out.push(`${p.name} file is ${daysAgo(m.uploadedAt)} days old`); }
   return out;
 }
 function Freshness(){
   const r = S.run, age = daysAgo(r.createdAt), issues = sourceIssues();
-  const status = issues.some(x => !/days old|no approval file/.test(x)) ? "error" : (issues.length || age > 2) ? "warning" : "success";
+  const status = issues.some(x => !/days old|no approval file|showing data from/.test(x)) ? "error" : (issues.length || age > 2) ? "warning" : "success";
   const label = age === 0 ? "Updated today" : age === 1 ? "Updated yesterday" : `Updated ${age} days ago`;
   const tip = [`Run ${fmtDate(r.createdAt)} (${r.trigger === "schedule" ? "scheduled" : r.trigger === "seed" ? "initial import" : "Run now"})`, ...(issues.length ? issues : ["All sources read fine"])].join(" · ");
   return h(E.Tooltip, {text:tip}, h("button", {type:"button", className:"ndr-fresh", onClick:()=>go("approvals")}, h(E.Badge, {status}, label + (issues.length ? ` · ${issues.length} to check` : ""))));
@@ -1006,13 +1033,15 @@ function MenuBtn(id, trigger, items){
 document.addEventListener("mousedown", e => { if (S.menu && !(e.target.closest && e.target.closest(".ndr-menu"))) { S.menu = null; render(); } });
 function SourceBadges(){
   const r = S.run, s = r.sources || {}, out = [];
-  const ovp = Object.entries(s).filter(([k]) => k.startsWith("ovp_")), bad = ovp.filter(([,v]) => !v.ok);
+  const ovp = Object.entries(s).filter(([k]) => k.startsWith("ovp_")), bad = ovp.filter(([,v]) => !v.ok), old = ovp.filter(([,v]) => v.ok && v.stale);
   const badge = (key, st, label, tip) => h(E.Tooltip, {key, text:tip}, h("span", {tabIndex:0}, h(E.Badge, {status:st}, label)));
-  out.push(badge("ovp", bad.length ? "error" : "success", "OVP reports", bad.length ? bad.map(([k,v]) => k.slice(4)+": "+(v.msg||"failed")).join("; ") : `${ovp.length} partner reports for ${fmtWindow(r.window)}`));
-  out.push(badge("crawl", s.crawlex && s.crawlex.ok ? "success" : "error", "CrawlEX", s.crawlex && s.crawlex.ok ? `Line statuses read ${fmtDate(r.createdAt)}` : ((s.crawlex && s.crawlex.msg) || "Not read")));
+  const ovpTip = [...bad.map(([k,v]) => srcName(k)+": "+(v.msg||"failed")), ...old.map(([k,v]) => `${srcName(k)}: ${staleText(v)} (${v.stale.msg})`)];
+  out.push(badge("ovp", bad.length ? "error" : old.length ? "warning" : "success", "OVP reports", ovpTip.length ? ovpTip.join("; ") : `${ovp.length} partner reports for ${fmtWindow(r.window)}`));
+  const cx = s.crawlex;
+  out.push(badge("crawl", cx && cx.ok ? (cx.stale ? "warning" : "success") : "error", "CrawlEX", cx && cx.ok ? (cx.stale ? `${staleText(cx)} (${cx.stale.msg})` : `Line statuses read ${fmtDate(r.createdAt)}`) : ((cx && cx.msg) || "Not read")));
   for (const p of partners()) {
     const a = p.approval;
-    if (isSheet(a.mode)) { const v = s["gsheet_"+p.id]; out.push(badge("g"+p.id, v && v.ok ? "success" : "error", p.name + " sheet", v ? (v.ok ? (v.refreshedAt ? `Refreshed ${fmtDate(v.refreshedAt)}` : `Read with run ${fmtDate(r.createdAt)}`) : v.msg) : "Not read yet. Run now to read it.")); }
+    if (isSheet(a.mode)) { const v = s["gsheet_"+p.id]; out.push(badge("g"+p.id, v && v.ok ? (v.stale ? "warning" : "success") : "error", p.name + " sheet", v ? (v.ok ? v.stale ? `${staleText(v)} (${v.stale.msg})` : (v.refreshedAt ? `Refreshed ${fmtDate(v.refreshedAt)}` : `Read with run ${fmtDate(r.createdAt)}`) : v.msg) : "Not read yet. Run now to read it.")); }
     if (isUpload(a.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(badge("u"+p.id, "error", p.name + " file", "No file uploaded")); else if (m) { const age = daysAgo(m.uploadedAt); out.push(badge("u"+p.id, age > 14 ? "warning" : "success", p.name + " file", `${m.fileName}, ${age} days old${age > 14 ? " (stale)" : ""}`)); } }
   }
   return h(E.Stack, {direction:"row", gap:250, wrap:true}, out);
@@ -1333,7 +1362,7 @@ function SourcesNote(p, c){
   const rows = [
     {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
     {label:"Required ads.txt lines", value: c.lines.length ? c.lines.join("  ·  ") : `No CrawlEX lines found for ${p.ssps.join(", ")}`},
-    {label:"CrawlEX read", value:fmtDate(S.run.createdAt)},
+    {label:"CrawlEX read", value: staleOf("crawlex") ? `${fmtDate(staleOf("crawlex").from)} (the last read failed, so this is the last good data)` : fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
   if (a.mode === "statuscode") rows.push({label:"Status code rule", value:"Share of each domain's requests per code; see the status codes card. No code = No code yet."});

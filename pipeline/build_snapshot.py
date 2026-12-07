@@ -241,10 +241,31 @@ def main():
     ap.add_argument("--end", required=True)
     ap.add_argument("--trigger", default="schedule")
     ap.add_argument("--created-at", default=None)
-    ap.add_argument("--prev", default=None, help="dir holding the previous run's status_<pid>.json docs (for the digest)")
+    ap.add_argument("--prev", default=None, help="dir holding the previous run's parts (status_<pid>.json for the digest) and meta.json")
     a = ap.parse_args()
     R, O = a.raw, a.out
     os.makedirs(O, exist_ok=True)
+
+    # Backup: a source that fails this run keeps the last good data from the previous run, marked stale with the date it was read.
+    def prev_doc(name):
+        if not a.prev or not os.path.isdir(a.prev):
+            return None
+        hits = glob.glob(os.path.join(a.prev, "**", name + ".json"), recursive=True)
+        return unwrap(load(hits[0])) if hits else None
+
+    prev_meta = prev_doc("meta") or {}
+    stale = {}
+
+    def backup(key, name, msg):
+        ps = (prev_meta.get("sources") or {}).get(key) or {}
+        if ps.get("ok") is False:
+            return None
+        doc = prev_doc(name)
+        if doc is None:
+            return None
+        st = ps.get("stale") or {}
+        stale[key] = {"from": st.get("from") or ps.get("refreshedAt") or prev_meta.get("createdAt") or "", "run": st.get("run") or prev_meta.get("id") or "", "msg": msg}
+        return doc
 
     cfg = unwrap(load(os.path.join(R, "config.json")))
     partners = cfg["partners"]
@@ -297,6 +318,12 @@ def main():
                 error[d] = s[7:][:140]
             elif "Invalid" in s:
                 invalid.add(d)
+    if not crawl_ok:
+        doc = backup("crawlex", "crawl", "CrawlEX not read")
+        if doc:
+            crawl_ok = True
+            crawled, error, invalid = set(doc.get("crawled", [])), dict(doc.get("error", {})), set(doc.get("invalid", []))
+            missing = collections.defaultdict(set, {l: set(v) for l, v in (doc.get("missing") or {}).items()})
     crawl = {"ok": crawl_ok, "crawledSet": crawled, "error": error, "invalidSet": invalid, "missingSets": missing}
     part_crawl = {
         "crawled": sorted(crawled),
@@ -321,7 +348,11 @@ def main():
                 c[d][3] += r.get("adResponse") or 0
             sources[f"ovp_{p['id']}"] = {"ok": True}
         else:
-            sources[f"ovp_{p['id']}"] = {"ok": False, "msg": "report missing"}
+            doc = backup(f"ovp_{p['id']}", f"conn_{p['id']}", "report missing")
+            for d, v in ((doc or {}).get("rows") or {}).items():
+                if d in domset:
+                    c[d] = (list(v) + [0, 0, 0, 0])[:4]
+            sources[f"ovp_{p['id']}"] = {"ok": True} if doc else {"ok": False, "msg": "report missing"}
         conns[p["id"]] = c
         part_conn[p["id"]] = {d: [v[0], v[1], round(v[2], 4), v[3]] for d, v in c.items()}
 
@@ -337,7 +368,10 @@ def main():
         part_supply = {"rows": dict(pl)}
         sources["ovp_supply"] = {"ok": True}
     else:
-        sources["ovp_supply"] = {"ok": False, "msg": "supply report missing"}
+        doc = backup("ovp_supply", "supply", "supply report missing")
+        if doc:
+            part_supply = {"rows": {d: v for d, v in (doc.get("rows") or {}).items() if d in domset}}
+        sources["ovp_supply"] = {"ok": True} if doc else {"ok": False, "msg": "supply report missing"}
 
     # 5. Approvals
     appr_maps, part_appr, dists = {}, {}, {}
@@ -355,7 +389,11 @@ def main():
                 part_appr[p["id"]] = {"map": m, "rows": len(vals) - 1}
                 sources[f"gsheet_{p['id']}"] = {"ok": True}
             else:
-                sources[f"gsheet_{p['id']}"] = {"ok": False, "msg": "sheet not read"}
+                doc = backup(f"gsheet_{p['id']}", f"appr_{p['id']}", "sheet not read")
+                if doc:
+                    m = dict(doc.get("map") or {})
+                    part_appr[p["id"]] = doc
+                sources[f"gsheet_{p['id']}"] = {"ok": True} if doc else {"ok": False, "msg": "sheet not read"}
         elif mode in ("upload", "allowlist", "statuscode"):
             f = os.path.join(R, f"active_{p['id']}.json")
             if os.path.exists(f):
@@ -390,6 +428,9 @@ def main():
                         "rows": sorted([[d, o["req"], round(o["rev"], 2), [[k, round(v, 2)] for k, v in o["acc"].most_common()], first.get(d, "")]
                                         for d, o in agg.items() if o["req"] > 0], key=lambda x: -x[2])}
         sources["ovp_new"] = {"ok": True}
+    else:
+        part_newdoms = backup("ovp_new", "newdoms", "new domains report missing")
+        sources["ovp_new"] = {"ok": True} if part_newdoms else {"ok": False, "msg": "new domains report missing"}
 
     # 6. Status per partner per domain
     def excluded(d):
@@ -433,6 +474,8 @@ def main():
         summary[p["id"]] = dict(cnt, partnerRevenue=round(rev, 2), sendAdsRev=round(send_ads, 2))
 
     sources["crawlex"] = {"ok": crawl_ok}
+    for k, v in stale.items():
+        sources[k] = {"ok": True, "stale": v}
     clean_partners = [{k: v for k, v in p.items() if not k.startswith("_")} for p in partners]
     meta = {
         "id": a.run_id,
