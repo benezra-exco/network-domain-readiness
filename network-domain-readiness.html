@@ -179,6 +179,10 @@ const OPP = {
   MG_IVT:{title:"Check traffic quality", short:"Requests dropped as bots or invalid traffic (codes 17, 18, 62).", sec:"opp", tag:"", tone:"warning", owner:"", mode:"statuscode"}
 };
 const oppFor = p => OPP_ORDER.filter(k => !OPP[k].mode || OPP[k].mode === p.approval.mode);
+/* Status-code actions share one row on the overview so every partner card has the same rows. */
+const MG_KEYS = ["MG_SETUP","MG_ADS","MG_THR","MG_IVT"];
+const MG_TITLES = MG_KEYS.map(k => OPP[k].title);
+const isMgFilter = f => f && f.key === "op" && f.value && f.value.length === MG_KEYS.length && MG_TITLES.every(t => f.value.includes(t)) && !(f.operator||"").startsWith("None");
 /* Which table columns each action list hides (the rest stay). Not-sending lists drop requests/imps/revenue (always 0). */
 const OPP_HIDE = {
   OP_ADS:["ads","rq","im","rev","opv"], OP_APPR:["ads","ap","rq","im","rev","opv","miss"], OP_CONN:["ads","ap","rq","im","rev","opv","miss"],
@@ -490,7 +494,7 @@ async function loadVersions(pid){
   render();
 }
 function nameOf(v){ return v.uploadedByLabel || S.names[v.uploadedBy] || "Someone"; }
-function go(view){ if (location.hash !== "#"+view) location.hash = view; else render(); }
+function go(view){ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; if (location.hash !== "#"+view) location.hash = view; else render(); }
 
 /* ============================ writes ============================ */
 function writeErr(e){ const c = e && e.code; toast(c === "invalid_argument" ? "You don't have permission to change this page's data. Ask the owner for Contributor access." : c === "quota_exceeded" ? "Storage is full. Ask the owner to prune old runs." : "Couldn't save (" + (c||"error") + "). Try again.", "error"); }
@@ -997,10 +1001,12 @@ function OverviewView(){
   const cards = partners().map(p => {
     const rows = oppRows(p.id).filter(visible);
     const present = rows.filter(r => r.rq > 0).length, pct = rows.length ? Math.round(100*present/rows.length) : 0;
-    const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0; const ks = oppFor(p);
+    const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0; const ks = OPP_ORDER.filter(k => !OPP[k].mode);
     let ign = 0, rev = 0;
     for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; rev += r.rev; }
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
+    const hasCodes = p.approval.mode === "statuscode", mgN = MG_KEYS.reduce((a, k) => a + cnt[k], 0);
+    const mgLink = hasCodes && mgN ? h(E.Tooltip, {text:`${MG_TITLES.join(", ")}. Open to see each.`}, h("span", {style:{display:"inline-flex"}}, h(E.LinkButton, {onClick:()=>openFiltered(p.id, "op", MG_TITLES)}, `${int(mgN)} status code issues`))) : null;
     const cr = codeRules(p);
     const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : k === "MG_SETUP" ? ` (${cr.setup}%+ of requests)` : k === "MG_ADS" ? ` (${cr.ads}%+ of requests)` : k === "MG_THR" ? ` (${cr.thr}%+ of requests, over $${int(t.hp)})` : k === "MG_IVT" ? ` (${cr.bots}%+ of requests)` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
@@ -1014,7 +1020,7 @@ function OverviewView(){
           h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
         h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...ks.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...ks.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
-        ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
+        ign || mgLink ? h(E.Stack, {direction:"row", gap:400, wrap:true, align:"center"}, mgLink, ign ? h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`) : null) : null)));
   });
   const nd = newDomainRows(), ndBig = nd.filter(r => r.rev >= (+S.settings.lowRevenue || 10));
   return h(E.Stack, {direction:"column", gap:500},
@@ -1199,7 +1205,8 @@ function PartnerView(p){
   const sel = (S.sel[p.id] || []).filter(id => rows.some(r => r.id === id));
   const selRows = rows.filter(r => sel.includes(r.id));
   const label = filterLabel(p.id);
-  const actionCard = ActionCard(p, opKey, rows, selRows, s, label);
+  const mgGroup = !opKey && fs.some(isMgFilter);
+  const actionCard = ActionCard(p, opKey, rows, selRows, s, label, mgGroup);
   const empty = h(E.EmptyState, {icon:"search", title:"No domains match", action:h(E.LinkButton, {onClick:()=>{ S.filters[p.id] = []; S.search[p.id] = ""; S.accounts = []; render(); }}, "Clear filters")}, "Remove a filter or change the search.");
   return h(E.Stack, {direction:"column", gap:500},
     actionCard,
@@ -1244,7 +1251,7 @@ function copySummary(p, rows, k){
   const head = ({MG_SETUP:"domains getting status code 16 (no setup for these IDs)", MG_THR:"domains where most requests are throttled (codes 55, 64)", MG_IVT:"domains with requests dropped as bots or invalid traffic (codes 17, 18, 62)"})[k] || "domains sending requests with 0 impressions";
   copyText([`${p.name}: ${head} (${fmtWindow(S.run.window)})`, ...rows.map(r => `${r.d}: ${int(r.rq)} requests, ${int(r.im)} impressions, ${money(r.net)} Network revenue${r.mix ? ", status codes " + mixText(r.mix) : ""}`)].join("\n"), `Copied a summary of ${int(rows.length)} domains`);
 }
-function ActionCard(p, k, rows, selRows, s, label){
+function ActionCard(p, k, rows, selRows, s, label, mgGroup){
   const n = selRows.length, use = n ? selRows : rows, none = !use.length, lbl = n ? (label ? label + " selected" : "selected") : label;
   const lists = partnerAllow(p), allowAct = !!k && (k === "OP_CONN" || OPP[k].sec === "opt"), remove = allowAct && OPP[k].sec === "opt";
   const ro = S.canWrite === false;
@@ -1267,12 +1274,14 @@ function ActionCard(p, k, rows, selRows, s, label){
     xlsxIsPrimary ? null : {label:"Export .xlsx", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)},
     {label:"Export .txt", icon:"download", disabled:none || !S.downloads, onClick:()=>exportTxt(p, use, lbl)},
     {label:n ? `Ignore ${n}` : "Ignore all", title:n ? "Ignore the selected domains" : "Ignore every domain in this list", icon:"cancel", variant:"ghost", disabled:none || ro, onClick:()=>openIgnore(p, use)}].map(B);
-  const title = `${k ? OPP[k].title : (label || "All domains")} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`;
+  const title = `${k ? OPP[k].title : mgGroup ? "Status code issues" : (label || "All domains")} · ${int(rows.length)} domains · ${money(s.net)} Network revenue`;
+  const mgLinks = mgGroup ? h(E.Stack, {direction:"row", gap:300, wrap:true, align:"center"}, MG_KEYS.map(x => { const n2 = rows.filter(r => r.opv === x).length;
+    return h(E.Tooltip, {key:x, text:OPP[x].short}, h("span", {style:{display:"inline-flex"}}, n2 ? h(E.LinkButton, {size:"sm", onClick:()=>openFiltered(p.id, "op", [OPP[x].title])}, `${OPP[x].title} ${int(n2)}`) : h("span", {style:{color:"var(--text-muted)", fontSize:13}}, `${OPP[x].title} 0`))); })) : null;
   return h(E.Card, null,
     h("div", {className:"ndr-actbar"},
       h(E.Stack, {direction:"column", gap:100},
         h(E.Text, {variant:"strong"}, title),
-        k ? Txt("muted", OPP[k].short) : null),
+        k ? Txt("muted", OPP[k].short) : mgLinks),
       h("div", {className:"ndr-actbar__acts"},
         n ? h("span", {className:"ndr-actbar__sel"}, `${int(n)} selected`, h(E.LinkButton, {onClick:()=>{ S.sel[p.id] = []; render(); }}, "Clear")) : null,
         primary, ...more)));
