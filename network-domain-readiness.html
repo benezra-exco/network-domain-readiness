@@ -634,6 +634,12 @@ async function keepLastGood(ps, parts, sources){
     } catch (e) { console.warn("backup", name, e); }
   }
 }
+/* The per-partner numbers saved with a run (alerts and the weekly digest compare them). */
+function partnerSummary(rows){
+  const s = summarize(rows);
+  const sendAdsRev = rows.filter(r => !r.adsOk && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
+  return Object.assign({domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_RS:s.RS, cn_RQ:s.RQ, cn_N:s.N, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100}, Object.fromEntries(Object.entries(s.fl).filter(([k])=>k).map(([k,v])=>['fl_'+k, v])));
+}
 async function runPipeline(){
   if (S.running || !S.mcp || !S.db) return;
   S.running = true; S.progress = []; render();
@@ -737,9 +743,7 @@ async function runPipeline(){
     for (const p of ps) {
       const st = {}; for (const r of comp[p.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}|${r.op}`;
       parts["status_"+p.id] = {status:st};
-      const s = summarize(comp[p.id].rows);
-      const sendAdsRev = comp[p.id].rows.filter(r => !r.adsOk && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
-      meta.summary[p.id] = Object.assign({domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_RS:s.RS, cn_RQ:s.RQ, cn_N:s.N, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100}, Object.fromEntries(Object.entries(s.fl).filter(([k])=>k).map(([k,v])=>['fl_'+k, v])));
+      meta.summary[p.id] = partnerSummary(comp[p.id].rows);
     }
     S.run = saved.run; S.parts = saved.parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     meta.parts = Object.keys(parts);
@@ -751,6 +755,84 @@ async function runPipeline(){
   } catch (e) {
     log("Run failed: " + (e && e.code ? mcpMsg(e) : (e && e.message) || e));
     toast(S.run ? `Run failed. Still showing the run from ${fmtDate(S.run.createdAt)}.` : "Run failed. Nothing was saved.", "error");
+  } finally { S.running = false; render(); }
+}
+
+/* ============================ run for one partner ============================ */
+/* Re-reads one partner's sources into the latest run, for that run's dates: its OVP connection, its ads.txt lines in CrawlEX,
+   its approval sheet (and partners sharing it) and the allow lists. Other partners' data stays as it is. A step that fails keeps the old data. */
+async function runPartner(pid){
+  const p = partners().find(x => x.id === pid);
+  if (!p || S.running || S.refreshing || !S.mcp || !S.db || !S.run) return;
+  S.running = pid; S.progress = []; render();
+  let run = S.run, undo = null; const w = run.window, ok = [], failed = [], at = new Date().toISOString();
+  const parts = {}, sources = Object.assign({}, run.sources), lines = Object.assign({}, run.lines);
+  const domset = new Set(((S.parts.domains || {}).rows || []).map(r => r[0]));
+  try {
+    const T = await resolveTools();
+    log(`Run for ${p.name}, ${fmtWindow(w)}`);
+    try {
+      log("CrawlEX: kit lines");
+      const k = await call(EXCO_TOOLS, T.kits, {kit:"All Kits"});
+      for (const s of p.ssps) lines[s] = (k.lines || []).filter(x => x.ssp === s).map(x => x.line);
+    } catch (e) { log(`  Failed: ${mcpMsg(e)}. Using the run's lines`); }
+    const plines = [...new Set(p.ssps.flatMap(s => lines[s] || []))];
+    log(`OVP: ${p.name} connection`);
+    try {
+      const extra = {demandPartner:p.demandPartner}; if (p.demandType && p.demandType.length) extra.demandType = p.demandType;
+      const rep = await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected"], metrics:["adRequest","adResponse","impressions","revenue"], filters:Object.assign({startDate:w.start+" 00:00:00", endDate:w.end+" 23:59:59", timezone:"UTC", adSourceOwner:["Network"]}, extra)}});
+      const c = {};
+      for (const r of reportRows(rep)) { const d = norm(r.domainDetected); if (!domset.has(d)) continue; const v = c[d] || (c[d] = [0,0,0,0]); v[0] += r.adRequest||0; v[1] += r.impressions||0; v[2] += r.revenue||0; v[3] += r.adResponse||0; }
+      for (const v of Object.values(c)) v[2] = Math.round(v[2]*1e4)/1e4;
+      parts["conn_"+p.id] = {rows:c}; sources["ovp_"+p.id] = {ok:true, refreshedAt:at}; ok.push("connection");
+    } catch (e) { failed.push(`OVP: ${mcpMsg(e)}`); log(`  Failed: ${mcpMsg(e)}`); }
+    if (plines.length) {
+      try {
+        const old = S.parts.crawl, cx = run.sources && run.sources.crawlex;
+        const crawl = old ? {crawled:old.crawled || [], error:old.error || {}, invalid:old.invalid || [], missing:Object.assign({}, old.missing)} : {crawled:[], error:{}, invalid:[], missing:{}};
+        const missing = {}; let n = 0;
+        for (let i = 0; i < plines.length; i += CRAWL_GROUP) await crawlRows(T, plines.slice(i, i + CRAWL_GROUP), "missing", () => `CrawlEX: ${p.name} lines, page ${++n}`, x => { const d = norm(x.domain); if (domset.has(d)) (missing[x.line] ||= new Set()).add(d); });
+        for (const l of plines) crawl.missing[l] = [...(missing[l] || [])].sort();
+        if (!old || !(cx && cx.ok)) {
+          /* No usable crawl in this run: read coverage too, so the partner's ads.txt can be judged. */
+          const crawled = new Set(), error = {}, invalid = new Set(); n = 0;
+          await crawlRows(T, [plines[0]], "any", () => `CrawlEX: crawl coverage, page ${++n}`, x => { const d = norm(x.domain); if (!domset.has(d)) return; crawled.add(d); if (x.status.startsWith("Error")) error[d] = x.status.slice(7, 147); else if (x.status.includes("Invalid")) invalid.add(d); });
+          Object.assign(crawl, {crawled:[...crawled].sort(), error, invalid:[...invalid].sort()});
+          sources.crawlex = {ok:true, refreshedAt:at};
+        }
+        parts.crawl = crawl; ok.push("ads.txt");
+      } catch (e) { failed.push(`CrawlEX: ${mcpMsg(e)}`); log(`  CrawlEX failed: ${mcpMsg(e)}`); }
+    }
+    const sibs = isSheet(p.approval.mode) ? partners().filter(x => isSheet(x.approval.mode) && sheetKey(x) === sheetKey(p)) : [];
+    if (sibs.length) {
+      log(`Google Sheets: ${p.name} ${p.approval.mode === "gsheet_reject" ? "reject list" : "approvals"}`);
+      try { const part = await readSheet(p); for (const x of sibs) { parts["appr_"+x.id] = part; sources["gsheet_"+x.id] = {ok:true, refreshedAt:part.readAt}; } ok.push("approvals"); }
+      catch (e) { failed.push(`Sheet: ${mcpMsg(e)}`); log(`  Failed: ${mcpMsg(e)}`); }
+    }
+    try { log("Google Sheets: allow lists"); await readAllowLists(); } catch (e) { log(`  Allow lists failed: ${mcpMsg(e)}`); }
+    if (!Object.keys(parts).length) throw new Error("Nothing could be read, so nothing changed");
+    /* Recompute this partner (and partners sharing its sheet) on the updated data, then save. */
+    const others = (run.partners || []).filter(x => x.id !== p.id);
+    const next = Object.assign({}, run, {sources, lines, partners:[...others, JSON.parse(JSON.stringify(p))], partnerRuns:Object.assign({}, run.partnerRuns, {[p.id]:{at, by:S.me || null}})});
+    undo = {run, parts:Object.assign({}, S.parts)};
+    Object.assign(S.parts, parts); S.run = next; S._crawlIdx = null; S._dom = null; S._comp = null;
+    const comp = computed(), summary = Object.assign({}, run.summary);
+    for (const x of [p, ...sibs.filter(x => x.id !== p.id)]) {
+      const st = {}; for (const r of comp[x.id].rows) st[r.d] = `${r.ads}|${r.ap}|${r.cn}|${r.fl}|${r.op}`;
+      parts["status_"+x.id] = {status:st}; S.parts["status_"+x.id] = parts["status_"+x.id]; summary[x.id] = partnerSummary(comp[x.id].rows);
+    }
+    log("Saving");
+    for (const [name, body] of Object.entries(parts)) await S.db.doc(`runs/${run.id}/parts/${name}`).set(body);
+    const upd = {parts:[...new Set([...(run.parts || []), ...Object.keys(parts)])], sources, lines, summary, partners:next.partners, partnerRuns:next.partnerRuns};
+    await S.db.doc(`runs/${run.id}`).update(upd);
+    S.run = Object.assign({}, next, upd); S._crawlIdx = null; S._comp = null;
+    log("Done");
+    if (failed.length) toast(`${p.name}: updated ${ok.join(", ") || "nothing"}. Couldn't read ${failed.join("; ")}. The old data was kept.`, "error");
+    else toast(`${p.name} updated: ${ok.join(", ")}`);
+  } catch (e) {
+    if (undo) { S.run = undo.run; S.parts = undo.parts; S._crawlIdx = null; S._dom = null; S._comp = null; }
+    log(`Run for ${p.name} failed: ${e && e.code ? mcpMsg(e) : (e && e.message) || e}`);
+    toast(`Run for ${p.name} failed. The data shown didn't change.`, "error");
   } finally { S.running = false; render(); }
 }
 
@@ -971,7 +1053,7 @@ function App(){
   else if (!S.runsLoaded || (!S.configSeen && S.db)) body = h(E.Stack, {direction:"row", gap:300, align:"center"}, h(E.Loader, {size:24, label:"Loading"}), Txt("muted", "Loading the latest run"));
   else if (!S.config) body = noConfig();
   else if (!S.run) body = noRun();
-  else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
+  else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; if (p) sub = runLine(p.id); body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
   else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
   else if (v === "ignored") { title = "Ignored"; body = IgnoredView(); }
   else if (v === "new") { title = "New Domains"; body = NewDomainsView(); }
@@ -979,6 +1061,7 @@ function App(){
   else if (v === "config") { title = "Settings"; body = ConfigView(); }
   else body = OverviewView();
   if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Data Sources" : "Settings"; }
+  const curP = v.startsWith("p-") && S.run ? partners().find(x => "p-"+x.id === v) : null;
   const active = v.startsWith("p-") || ["overview","accounts","approvals","config","ignored","new"].includes(v) ? v : "overview";
   const navFlat = sidebarItems().flatMap(g => g.children);
   return h("div", {className:"ndr-layout"},
@@ -989,8 +1072,9 @@ function App(){
     h("div", {className:"ndr-mobile-nav"}, h(E.Select, {label:"View", options:navFlat.map(n => n.label), value:(navFlat.find(n => n.id === active) || navFlat[0]).label, onChange:l => { const n = navFlat.find(x => x.label === l); if (n) go(n.id); }})),
     h(E.PageHeader, {title, subtitle:S.run ? h(React.Fragment, null, sub, Freshness()) : sub, actions:[
       h("span", {key:"run", className:"ndr-split"},
-        h(E.Button, {variant:"primary", loading:S.running || S.refreshing === "all", disabled:S.running || !!S.refreshing || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? "Running" : S.refreshing === "all" ? "Refreshing" : "Run now"),
+        h(E.Button, {variant:"primary", loading:!!S.running || S.refreshing === "all", disabled:S.running || !!S.refreshing || !S.mcp || !S.db || S.canWrite === false || !S.config, title:!S.mcp ? "Connectors aren't available in this view" : (S.canWrite === false ? "You have view-only access" : "Pull fresh data from OVP, CrawlEX and the approval sheets"), onClick:runPipeline}, S.running ? (S.running === true ? "Running" : `Running ${(partners().find(x => x.id === S.running) || {}).name || ""}`) : S.refreshing === "all" ? "Refreshing" : "Run now"),
         MenuBtn("run", open => h(E.IconButton, {variant:"primary", icon:"arrow-down", label:"More run options", onClick:open}), [
+          curP ? {label:`Run for ${curP.name} only`, icon:"restart", disabled:!!S.refreshing || S.running || !S.mcp || !S.run || S.canWrite === false, onClick:()=>runPartner(curP.id)} : null,
           {label:"Refresh approvals only", icon:"restart", disabled:!!S.refreshing || S.running || !S.mcp || !S.run || S.canWrite === false, onClick:()=>refreshApprovals()},
           {label:"Export all (.xlsx)", icon:"download", disabled:!S.run || !S.downloads || typeof XLSX === "undefined", onClick:exportXlsx}]))
     ]}),
@@ -1001,11 +1085,12 @@ function App(){
     S.toast ? ReactDOM.createPortal(h(E.Toast, {status:S.toast.status, title:S.toast.title, floating:true, onClose:()=>{ S.toast = null; render(); }}), document.body) : null
   ));
 }
-function runLine(){
+function runLine(pid){
   const r = S.run;
   if (!r) return S.runsLoaded ? "No runs yet" : "Loading the latest run";
   const trig = r.trigger === "schedule" ? "scheduled" : r.trigger === "seed" ? "initial import" : "Run now";
-  return `${fmtWindow(r.window)} · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue`;
+  const pr = pid && r.partnerRuns && r.partnerRuns[pid];
+  return `${fmtWindow(r.window)} · ${int(r.domainCount)} domains · ${money(r.networkRevenue)} Network revenue` + (pr ? ` · partner data read ${fmtDate(pr.at)}` : "");
 }
 /* One chip instead of the badge row: green when every source read fine, otherwise says what's off. Click = Data sources. */
 function srcName(k){
@@ -1054,7 +1139,7 @@ function SourceBadges(){
   return h(E.Stack, {direction:"row", gap:250, wrap:true}, out);
 }
 function ProgressCard(){
-  return h(E.Card, {title: S.running ? "Running the pipeline" : "Last Run now"},
+  return h(E.Card, {title: S.running === true ? "Running the pipeline" : S.running ? `Running for ${(partners().find(x => x.id === S.running) || {}).name || "partner"}` : "Last run"},
     h(E.Stack, {direction:"column", gap:100}, S.progress.slice(-12).map((l,i) => h(E.Text, {key:i, variant: l.startsWith("  Failed") || l.startsWith("Run failed") ? "strong" : "muted"}, l)),
       !S.running ? h("div", null, h(E.LinkButton, {onClick:()=>{ S.progress = []; render(); }}, "Hide")) : null));
 }
