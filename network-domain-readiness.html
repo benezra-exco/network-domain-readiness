@@ -219,7 +219,8 @@ function norm(x){
 function canon(raw){
   const l = String(raw||"").trim().toLowerCase();
   if (!l) return "NS";
-  if (l.startsWith("approv") || l === "live" || l.startsWith("ready to go live")) return "A";
+  if (l.startsWith("approv") || l === "live" || l.startsWith("ready to go live") || ["v","✓","✔","✅","yes","y","ok"].includes(l)) return "A";
+  if (["x","✗","✘","❌","no","n"].includes(l)) return "R";
   if (l.startsWith("pend") || l.startsWith("sent for approval") || l.startsWith("submitted") || l.includes("in review") || l.includes("under review")) return "P";
   if (l.startsWith("fail")) return "F";
   if (l === "not submitted" || l === "not_submitted") return "NS";
@@ -873,7 +874,13 @@ async function readSheet(p){
   try { const v = await call(GSHEETS, "get_values", {spreadsheetId:a.sheetId, range:`'${a.tab}'!A:${last}`}); vals = (v && v.values) || []; }
   catch (e) { if (!isOfficeFile(e)) throw e; log("  It's an Excel file in Drive. Reading it through Google Drive"); vals = await readExcelTab(a); }
   const di = colIndex(a.domainCol), si = colIndex(a.statusCol || a.domainCol); const m = {};
-  for (const r of vals.slice(1)) if (r.length > di && String(r[di]).trim()) m[norm(r[di])] = (r.length > si ? String(r[si]).trim() : "") || (a.mode === "gsheet_reject" ? "Rejected" : "");
+  /* Later rows win, except rows that add nothing (empty status, or the sheet's own "Duplicate value" marker). */
+  for (const r of vals.slice(1)) {
+    if (!(r.length > di && String(r[di]).trim())) continue;
+    const d = norm(r[di]), v = (r.length > si ? String(r[si]).trim() : "") || (a.mode === "gsheet_reject" ? "Rejected" : "");
+    if (d in m && (!v || /^duplicate/i.test(v))) continue;
+    m[d] = /^duplicate/i.test(v) ? "" : v;
+  }
   return {map:m, rows:vals.length-1, readAt:new Date().toISOString()};
 }
 /* Re-reads the approval sheet(s) into the latest run, recomputes that partner's status, and leaves OVP/CrawlEX data untouched. */

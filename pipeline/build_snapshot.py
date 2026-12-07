@@ -60,8 +60,10 @@ def canon(raw):
     l = (raw or "").strip().lower()
     if not l:
         return "NS"
-    if l.startswith("approv") or l == "live" or l.startswith("ready to go live"):
+    if l.startswith("approv") or l == "live" or l.startswith("ready to go live") or l in ("v", "✓", "✔", "✅", "yes", "y", "ok"):
         return "A"
+    if l in ("x", "✗", "✘", "❌", "no", "n"):
+        return "R"
     if l.startswith(("pend", "sent for approval", "submitted")) or "in review" in l or "under review" in l:
         return "P"
     if l.startswith("fail"):
@@ -385,7 +387,11 @@ def main():
                 di, si = col_index(p["approval"].get("domainCol", "D")), col_index(p["approval"].get("statusCol", "H"))
                 for r in vals[1:]:
                     if len(r) > di and str(r[di]).strip():
-                        m[norm(r[di])] = (str(r[si]).strip() if len(r) > si else "") or ("Rejected" if mode == "gsheet_reject" else "")  # later rows win
+                        d = norm(r[di])
+                        v = (str(r[si]).strip() if len(r) > si else "") or ("Rejected" if mode == "gsheet_reject" else "")
+                        if d in m and (not v or v.lower().startswith("duplicate")):
+                            continue  # later rows win, unless they add nothing
+                        m[d] = "" if v.lower().startswith("duplicate") else v
                 part_appr[p["id"]] = {"map": m, "rows": len(vals) - 1}
                 sources[f"gsheet_{p['id']}"] = {"ok": True}
             else:
