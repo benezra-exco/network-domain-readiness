@@ -60,9 +60,9 @@ def canon(raw):
     l = (raw or "").strip().lower()
     if not l:
         return "NS"
-    if l.startswith("approv"):
+    if l.startswith("approv") or l == "live" or l.startswith("ready to go live"):
         return "A"
-    if l.startswith("pend"):
+    if l.startswith(("pend", "sent for approval", "submitted")) or "in review" in l or "under review" in l:
         return "P"
     if l.startswith("fail"):
         return "F"

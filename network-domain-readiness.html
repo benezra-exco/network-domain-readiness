@@ -58,7 +58,7 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 <script>
 "use strict";
 const h = React.createElement, E = window.EXCO;
-const EXCO_TOOLS = "EXCO TOOLS", GSHEETS = "Google Sheets";
+const EXCO_TOOLS = "EXCO TOOLS", GSHEETS = "Google Sheets", GDRIVE = "Google Drive";
 
 /* ============================ config defaults ============================ */
 const DEFAULT_PARTNERS = [
@@ -217,8 +217,8 @@ function norm(x){
 function canon(raw){
   const l = String(raw||"").trim().toLowerCase();
   if (!l) return "NS";
-  if (l.startsWith("approv")) return "A";
-  if (l.startsWith("pend")) return "P";
+  if (l.startsWith("approv") || l === "live" || l.startsWith("ready to go live")) return "A";
+  if (l.startsWith("pend") || l.startsWith("sent for approval") || l.startsWith("submitted") || l.includes("in review") || l.includes("under review")) return "P";
   if (l.startsWith("fail")) return "F";
   if (l === "not submitted" || l === "not_submitted") return "NS";
   return "R";
@@ -593,6 +593,28 @@ async function call(server, tool, input){
   try { return payloadOf(await S.mcp.callTool(server, tool, input, {cache:false})); }
   catch (e) { if (e && e.retryable) { await new Promise(r => setTimeout(r, (e.retryAfterMs || 1500) + Math.random()*800)); return payloadOf(await S.mcp.callTool(server, tool, input, {cache:false})); } throw e; }
 }
+/* CrawlEX line_statuses answers with a per-line summary on every page, so its size grows with the lines asked for as well as the rows.
+   Ask for a few lines at a time; when CrawlEX still says "too large", split the lines, then shrink the page, and retry the same offset. */
+const CRAWL_GROUP = 4, CRAWL_LIMIT = 700, CRAWL_MIN = 100;
+const isTooLarge = e => /too large/i.test(String((e && e.message) || e || ""));
+async function crawlRows(T, lines, status, label, onRow){
+  let limit = CRAWL_LIMIT, off = 0, pages = 0;
+  while (off != null && pages < 80) {
+    log(label());
+    let r;
+    try {
+      r = await call(EXCO_TOOLS, T.lines, {lines, status, limit, offset:off});
+      if (r && r.error) throw new Error(typeof r.error === "string" ? r.error : JSON.stringify(r.error));
+    } catch (e) {
+      if (!isTooLarge(e)) throw e;
+      if (lines.length > 1 && off === 0) { const h = Math.ceil(lines.length / 2); log("  Too large, asking for fewer lines"); await crawlRows(T, lines.slice(0, h), status, label, onRow); await crawlRows(T, lines.slice(h), status, label, onRow); return; }
+      if (limit <= CRAWL_MIN) throw e;
+      limit = Math.max(CRAWL_MIN, Math.floor(limit / 2)); log(`  Too large, retrying with ${limit} rows a page`); continue;
+    }
+    for (const x of (r.rows || [])) onRow(x);
+    off = r.next_offset; pages++;
+  }
+}
 async function runPipeline(){
   if (S.running || !S.mcp || !S.db) return;
   S.running = true; S.progress = []; render();
@@ -662,21 +684,13 @@ async function runPipeline(){
       sspNames = Object.keys(linesBySsp).sort();
       const allLines = [...new Set(ps.flatMap(p => p.ssps.flatMap(s => linesBySsp[s]||[])))].slice(0,50);
       const missing = {};
-      let off = 0, page = 0;
-      do {
-        log(`CrawlEX: missing lines, page ${++page}`);
-        const r = await call(EXCO_TOOLS, T.lines, {lines:allLines, status:"missing", limit:700, offset:off});
-        for (const x of (r.rows||[])) { const d = norm(x.domain); if (domset.has(d)) (missing[x.line] ||= new Set()).add(d); }
-        off = r.next_offset;
-      } while (off != null && page < 20);
+      let n = 0;
+      for (let i = 0; i < allLines.length; i += CRAWL_GROUP) {
+        await crawlRows(T, allLines.slice(i, i + CRAWL_GROUP), "missing", () => `CrawlEX: missing lines, page ${++n}`, x => { const d = norm(x.domain); if (domset.has(d)) (missing[x.line] ||= new Set()).add(d); });
+      }
       const crawled = new Set(), error = {}, invalid = new Set();
-      off = 0; page = 0;
-      do {
-        log(`CrawlEX: crawl coverage, page ${++page}`);
-        const r = await call(EXCO_TOOLS, T.lines, {lines:[allLines[0]], status:"any", limit:700, offset:off});
-        for (const x of (r.rows||[])) { const d = norm(x.domain); if (!domset.has(d)) continue; crawled.add(d); if (x.status.startsWith("Error")) error[d] = x.status.slice(7, 147); else if (x.status.includes("Invalid")) invalid.add(d); }
-        off = r.next_offset;
-      } while (off != null && page < 20);
+      n = 0;
+      await crawlRows(T, [allLines[0]], "any", () => `CrawlEX: crawl coverage, page ${++n}`, x => { const d = norm(x.domain); if (!domset.has(d)) return; crawled.add(d); if (x.status.startsWith("Error")) error[d] = x.status.slice(7, 147); else if (x.status.includes("Invalid")) invalid.add(d); });
       crawlPart = {crawled:[...crawled].sort(), error, invalid:[...invalid].sort(), missing:Object.fromEntries(Object.entries(missing).map(([l,s])=>[l,[...s].sort()]))};
       sources.crawlex = {ok:true};
     } catch (e) { sources.crawlex = {ok:false, msg:mcpMsg(e)}; log(`  CrawlEX failed: ${mcpMsg(e)}`); }
@@ -719,11 +733,39 @@ async function runPipeline(){
 }
 
 /* ============================ approvals-only refresh ============================ */
+/* Some partners keep approvals in an .xlsx they own (Rise). The Sheets connector can't open those, so download the file through
+   Google Drive and read the tab with SheetJS. Rows come back from column A so column letters match the settings. */
+const isOfficeFile = e => /office file|drive api/i.test(String((e && e.message) || ""));
+function fileBase64(res){
+  for (const b of (res && res.content) || []) {
+    const s = (b.resource && b.resource.blob) || b.blob || (b.type !== "text" && b.data);
+    if (typeof s === "string" && s.length > 64) return s;
+  }
+  const p = res && (res.structuredContent || res.payload);
+  for (const s of [p && p.content, p && p.data, p && p.base64]) if (typeof s === "string" && s.length > 64 && /^[A-Za-z0-9+/=\s]+$/.test(s.slice(0, 2000))) return s;
+  return null;
+}
+async function readExcelTab(a){
+  let res;
+  try { res = await S.mcp.callTool(GDRIVE, "download_file_content", {fileId:a.sheetId}, {cache:false}); }
+  catch (e) { if (e && e.retryable) { await new Promise(r => setTimeout(r, (e.retryAfterMs || 1500) + Math.random()*800)); res = await S.mcp.callTool(GDRIVE, "download_file_content", {fileId:a.sheetId}, {cache:false}); } else throw e; }
+  const b64 = fileBase64(res);
+  if (!b64) throw new Error("Google Drive sent no file content for this Excel file");
+  const wb = XLSX.read(b64.replace(/\s+/g, ""), {type:"base64"});
+  const want = String(a.tab || "").trim().toLowerCase();
+  const name = wb.SheetNames.find(n => n.trim().toLowerCase() === want);
+  if (!name) throw new Error(`No tab "${a.tab}" in the Excel file. Tabs: ${wb.SheetNames.slice(0, 12).join(", ")}`);
+  const ws = wb.Sheets[name]; if (!ws["!ref"]) return [];
+  const rg = XLSX.utils.decode_range(ws["!ref"]); rg.s.c = 0; rg.s.r = 0;
+  return XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:"", range:XLSX.utils.encode_range(rg)});
+}
 async function readSheet(p){
   const a = p.approval;
   const last = [a.domainCol, a.statusCol || a.domainCol].sort((x,y)=>colIndex(y)-colIndex(x))[0];
-  const v = await call(GSHEETS, "get_values", {spreadsheetId:a.sheetId, range:`'${a.tab}'!A:${last}`});
-  const vals = (v && v.values) || []; const di = colIndex(a.domainCol), si = colIndex(a.statusCol || a.domainCol); const m = {};
+  let vals;
+  try { const v = await call(GSHEETS, "get_values", {spreadsheetId:a.sheetId, range:`'${a.tab}'!A:${last}`}); vals = (v && v.values) || []; }
+  catch (e) { if (!isOfficeFile(e)) throw e; log("  It's an Excel file in Drive. Reading it through Google Drive"); vals = await readExcelTab(a); }
+  const di = colIndex(a.domainCol), si = colIndex(a.statusCol || a.domainCol); const m = {};
   for (const r of vals.slice(1)) if (r.length > di && String(r[di]).trim()) m[norm(r[di])] = (r.length > si ? String(r[si]).trim() : "") || (a.mode === "gsheet_reject" ? "Rejected" : "");
   return {map:m, rows:vals.length-1, readAt:new Date().toISOString()};
 }
