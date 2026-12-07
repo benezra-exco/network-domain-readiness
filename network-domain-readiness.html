@@ -84,10 +84,62 @@ const MODES = {
   statuscode:"Status code report (uploaded)"
 };
 const CODE_MEANING = {"21":"URL ban","15":"URL is not whitelisted yet","16":"Setup issue","17":"Bot detection","18":"Bot detection (IP address)","54":"Ads.txt unauthorized","60":"App bundle character issue","62":"IVT detection","63":"App bundle mismatches the patterns allowed for the account"};
+/* Magnite status codes (from Magnite's docs): meaning, and what the tool does with them. */
+const MG_CODES = [
+  ["0", "Ad loaded", "Fine"],
+  ["10", "No ads to return: no winning buyer. Normal.", "Fine"],
+  ["15", "No referrer match: the URL isn't whitelisted.", "Submit for approval"],
+  ["16", "Rules file missing: no setup for these account, site, zone or size IDs.", "Fix setup"],
+  ["17", "Skipped: bot detected by user agent.", "Check traffic quality"],
+  ["18", "Skipped: IP address flagged as bot.", "Check traffic quality"],
+  ["21", "URL banned platform-wide.", "Rejected"],
+  ["54", "Rejected: not authorized by ads.txt.", "Fix ads.txt line"],
+  ["55", "Not processed: traffic shaping, low ad request score.", "Escalate throttling"],
+  ["60", "App bundle has invalid characters.", "Needs review"],
+  ["62", "Skipped: invalid traffic detected.", "Check traffic quality"],
+  ["63", "App bundle doesn't match the allowed patterns.", "Submit for approval"],
+  ["64", "Not processed: traffic shaping, low ad request score.", "Escalate throttling"]
+];
+const MG_KNOWN = new Set(MG_CODES.map(x => x[0]));
+function codeRules(p){
+  const a = (p && p.approval) || {}, n = (v, d) => { const x = parseFloat(v); return isFinite(x) ? x : d; };
+  return {setup:n(a.pctSetup, 20), ads:n(a.pctAds, 20), url:n(a.pctUrl, 20), bots:n(a.pctBots, 5), thr:n(a.pctThrottle, 80), rej:new Set((a.rejectedCodes || ["21"]).map(String))};
+}
+const mixSum = (m, ...cs) => cs.reduce((a, c) => a + (m[c] || 0), 0);
+/* "64:92,10:7.5" -> {"64":92,"10":7.5}; cached per partner */
+function codeMix(pid, d){
+  const dist = S.dists[pid]; if (!dist) return null;
+  const all = S._mix || (S._mix = {});
+  if (!all[pid] || all[pid].src !== dist) all[pid] = {src:dist, cache:{}};
+  const c = all[pid].cache; if (d in c) return c[d];
+  const v = dist[d]; let m = null;
+  if (v) { m = {}; for (const x of String(v).split(",")) { const [k, pc] = x.split(":"); if (k) m[k] = parseFloat(pc) || 0; } }
+  return (c[d] = m);
+}
+function mixText(m){ return Object.entries(m).sort((a,b)=>b[1]-a[1]).map(([c,v]) => `${c} ${v}%`).join(" · "); }
+/* Approval from the share of requests per code. Mirrors code_approval() in pipeline/build_snapshot.py */
+function codeApproval(m, k){
+  if ([...k.rej].some(c => (m[c] || 0) > 0)) return "R";
+  if (mixSum(m, "15", "63") >= k.url) return "NW";
+  const top = Object.entries(m).sort((a,b)=>b[1]-a[1])[0];
+  if (top && !MG_KNOWN.has(top[0])) return "RV";
+  return "A";
+}
+/* Status-code actions for a sending domain; null = use the normal rules. Mirrors code_action() in the pipeline. */
+function codeAction(r, k, t){
+  const m = r.mix;
+  if (mixSum(m, "16") >= k.setup) return "MG_SETUP";
+  if (r.adsOk && mixSum(m, "54") >= k.ads) return "MG_ADS";
+  if (r.ap === "NW") return "OP_APPR";
+  if (r.ap === "R") return null;
+  if (mixSum(m, "17", "18", "62") >= k.bots) return "MG_IVT";
+  if (mixSum(m, "55", "64") >= k.thr && r.net >= t.hp) return "MG_THR";
+  return null;
+}
 
 /* label, tone (success | warning | error | info | "" neutral) */
 const ADS = {Y:["Yes","success"],YI:["Yes - invalid format","warning"],N:["No","error"],NU:["No - ads.txt unreadable","error"],NC:["No - not in CrawlEX","error"],"?":["Not checked",""]};
-const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""]};
+const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""],NW:["Not whitelisted","warning"]};
 const CN = {L:["Live","success"],RS:["Responses, no imps","warning"],RQ:["Requests, no responses","error"],R:["Requests, no imps","warning"],N:["Not connected",""]};
 /* Action items. "Monetizing" = impressions or revenue > 0. Order = priority on the overview. */
 const FL = {
@@ -120,14 +172,20 @@ const OPP = {
   OP_REJ:{title:"Ask for manual approval", short:"Rejected by the partner, high Network revenue.", sec:"opp", tag:"", tone:"", owner:"Demand Manager"},
   OP_HP:{title:"Escalate 0 imps", short:"High Network revenue, sending, 0 impressions.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
   OPT_ADS:{title:"Remove: no ads.txt", short:"Sending requests, 0 impressions, no ads.txt line. After removing, send to Shiran for the line.", sec:"opt", tag:"Fix", tone:"error", owner:""},
-  OPT_APPR:{title:"Remove: not approved", short:"Sending requests, 0 impressions, not approved.", sec:"opt", tag:"Fix", tone:"error", owner:""}
+  OPT_APPR:{title:"Remove: not approved", short:"Sending requests, 0 impressions, not approved.", sec:"opt", tag:"Fix", tone:"error", owner:""},
+  MG_SETUP:{title:"Fix setup", short:"Code 16 on many requests: no setup for these IDs. Check the IDs, reconnect.", sec:"opp", tag:"Fix", tone:"error", owner:"", mode:"statuscode"},
+  MG_ADS:{title:"Fix ads.txt line", short:"Code 54: rejected by ads.txt, though the line is found. Check the seller ID.", sec:"opp", tag:"Fix", tone:"error", owner:"Demand team", mode:"statuscode"},
+  MG_THR:{title:"Escalate throttling", short:"Most requests throttled (codes 55, 64), high Network revenue.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager", mode:"statuscode"},
+  MG_IVT:{title:"Check traffic quality", short:"Requests dropped as bots or invalid traffic (codes 17, 18, 62).", sec:"opp", tag:"", tone:"warning", owner:"", mode:"statuscode"}
 };
+const oppFor = p => OPP_ORDER.filter(k => !OPP[k].mode || OPP[k].mode === p.approval.mode);
 /* Which table columns each action list hides (the rest stay). Not-sending lists drop requests/imps/revenue (always 0). */
 const OPP_HIDE = {
   OP_ADS:["ads","rq","im","rev","opv"], OP_APPR:["ads","ap","rq","im","rev","opv","miss"], OP_CONN:["ads","ap","rq","im","rev","opv","miss"],
-  OP_REJ:["ads","rq","im","rev","opv","miss"], OP_HP:["ads","ap","opv","miss"], OPT_ADS:["ads","opv"], OPT_APPR:["ads","opv","miss"]
+  OP_REJ:["ads","rq","im","rev","opv","miss"], OP_HP:["ads","ap","opv","miss"], OPT_ADS:["ads","opv"], OPT_APPR:["ads","opv","miss"],
+  MG_SETUP:["ads","opv","miss"], MG_ADS:["opv","miss"], MG_THR:["ads","ap","opv","miss"], MG_IVT:["ads","ap","opv","miss"]
 };
-const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","OPT_ADS","OPT_APPR"];
+const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","MG_SETUP","MG_ADS","MG_THR","MG_IVT","OPT_ADS","OPT_APPR"];
 
 /* ============================ state ============================ */
 const S = {
@@ -207,13 +265,13 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (crawl.invalid.has(d)) ads = "YI";
   else ads = "Y";
   const mode = p.approval.mode;
-  let ap, apRaw = "";
+  let ap, apRaw = "", mix = null;
   const v = amap ? amap[d] : undefined;
   if (mode === "not_required") ap = "NR";
   else if (mode === "allowlist") ap = v ? "A" : "NA";
   else if (mode === "gsheet_reject") { ap = v != null ? "R" : "NRJ"; if (v && v !== "Rejected") apRaw = v; }
   else if (mode === "gsheet") { if (v == null) ap = "NS"; else { ap = canon(v); apRaw = v; } }
-  else if (mode === "statuscode") { if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
+  else if (mode === "statuscode") { mix = codeMix(p.id, d); if (mix) { ap = codeApproval(mix, codeRules(p)); apRaw = mixText(mix); } else if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
   else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
   const c = conn[d] || [0,0,0,0];
   const rq = c[0]||0, im = c[1]||0, rev = c[2]||0, hasResp = c.length > 3, resp = hasResp ? (c[3]||0) : null;
@@ -225,13 +283,14 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (!apOk) fl = monetizing ? "KEEP" : "DISC";
   else if (!adsOk) fl = monetizing ? "ADSFYI" : "NOADS";
   else if (im === 0) fl = "SNI";
-  return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk};
+  return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk, mix};
 }
 function thresholds(){ const s = S.settings; return {rej:+s.rejectHigh || 1000, hp:+s.highPotential || 500, opt:+s.optMinRequests || 20000}; }
 /* Mirrors opportunity() in pipeline/build_snapshot.py */
-function opportunity(r, t){
+function opportunity(r, t, p){
+  if (r.mix && r.rq > 0) { const a = codeAction(r, codeRules(p), t); if (a) return a; }
   const adsMissing = r.ads === "N" || r.ads === "NU" || r.ads === "NC";
-  const apOk = AP_OK.has(r.ap), notSub = r.ap === "NS" || r.ap === "NA", rej = r.ap === "R" || r.ap === "F";
+  const apOk = AP_OK.has(r.ap), notSub = r.ap === "NS" || r.ap === "NA" || r.ap === "NW", rej = r.ap === "R" || r.ap === "F";
   if (r.rq <= 0) {
     if (rej) return r.net >= t.rej ? "OP_REJ" : "";
     if (adsMissing && (apOk || notSub)) return "OP_ADS";
@@ -320,7 +379,7 @@ function domainRows(){
   return rows;
 }
 function computed(){
-  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads, S.settings.rejectHigh, S.settings.highPotential, S.settings.optMinRequests]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(",")].join("§");
+  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads, S.settings.rejectHigh, S.settings.highPotential, S.settings.optMinRequests]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(","), Object.keys(S.dists).filter(k => S.dists[k]).join(",")].join("§");
   if (S._comp && S._comp.key === key) return S._comp.out;
   const crawl = crawlIndex(), doms = domainRows(), out = {}, t = thresholds();
   for (const p of partners()) {
@@ -328,7 +387,7 @@ function computed(){
     const lines = partnerLines(p), amap = partnerApprovalMap(p);
     out[p.id] = {
       p, lines, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
-      rows: doms.map((r, i) => { const o = Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)); o.op = opportunity(o, t); o.opv = o.op; return o; })
+      rows: doms.map((r, i) => { const o = Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)); o.op = opportunity(o, t, p); o.opv = o.op; return o; })
     };
   }
   S._comp = {key, out};
@@ -355,8 +414,8 @@ function apTooltip(pid, r){
   if (p.approval.mode === "statuscode") {
     const dist = (S.dists[pid] || {})[r.d];
     const parts = [];
-    if (r.apRaw) parts.push(r.apRaw);
-    if (dist) parts.push("By requests: " + dist.split(",").map(x => { const [c,v] = x.split(":"); return `${c} ${v}%`; }).join(", "));
+    if (r.mix) parts.push("Share of requests by code: " + r.apRaw);
+    else { if (r.apRaw) parts.push(r.apRaw); if (dist) parts.push("By requests: " + dist.split(",").map(x => { const [c,v] = x.split(":"); return `${c} ${v}%`; }).join(", ")); }
     if (r.ap === "NCD") parts.push("No status code in the latest report");
     return parts.join(" · ");
   }
@@ -462,7 +521,7 @@ async function handleFile(pid, file){
   } catch (e) { toast("Couldn't read that file. Upload a CSV or XLSX with a header row.", "error"); }
 }
 function buildStatusCodeMap(pd, p){
-  const appr = new Set((p.approval.approvedCodes||[]).map(String)), rej = new Set((p.approval.rejectedCodes||[]).map(String));
+  const k = codeRules(p);
   const by = {};
   for (const r of pd.rows) {
     const d = norm(r[pd.domainIdx]); const c = String(r[pd.statusIdx]).trim(); const v = +String(r[pd.reqIdx]).replace(/,/g,"") || 0;
@@ -473,9 +532,10 @@ function buildStatusCodeMap(pd, p){
   for (const [d, cs] of Object.entries(by)) {
     const tot = Object.values(cs).reduce((a,b)=>a+b,0) || 1;
     const sorted = Object.entries(cs).sort((a,b)=>b[1]-a[1]);
-    const top = sorted[0][0]; const g = appr.has(top) ? "A" : rej.has(top) ? "R" : "RV";
-    map[d] = `${g}|Code ${top}${CODE_MEANING[top] ? " (" + CODE_MEANING[top] + ")" : ""}, ${Math.round(100*sorted[0][1]/tot)}% of requests`;
-    dist[d] = sorted.slice(0,4).map(([c,v]) => `${c}:${Math.round(100*v/tot)}`).join(",");
+    const m = {}; for (const [c, v] of sorted) if (v > 0) m[c] = Math.round(1000*v/tot)/10;
+    const top = sorted[0][0];
+    map[d] = `${codeApproval(m, k)}|Code ${top}${CODE_MEANING[top] ? " (" + CODE_MEANING[top] + ")" : ""}, ${Math.round(100*sorted[0][1]/tot)}% of requests`;
+    dist[d] = Object.entries(m).map(([c, v]) => `${c}:${v}`).join(",");
   }
   return {map, dist};
 }
@@ -937,11 +997,12 @@ function OverviewView(){
   const cards = partners().map(p => {
     const rows = oppRows(p.id).filter(visible);
     const present = rows.filter(r => r.rq > 0).length, pct = rows.length ? Math.round(100*present/rows.length) : 0;
-    const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0;
+    const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0; const ks = oppFor(p);
     let ign = 0, rev = 0;
     for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; rev += r.rev; }
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
-    const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
+    const cr = codeRules(p);
+    const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : k === "MG_SETUP" ? ` (${cr.setup}%+ of requests)` : k === "MG_ADS" ? ` (${cr.ads}%+ of requests)` : k === "MG_THR" ? ` (${cr.thr}%+ of requests, over $${int(t.hp)})` : k === "MG_IVT" ? ` (${cr.bots}%+ of requests)` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
     const row = k => Object.assign({label:OPP[k].title, help:help(k) + (k === "OP_CONN" && inWl ? ` ${inWl} marked as added to the allow list.` : ""),
       value: k === "OP_CONN" && inWl ? h(E.Stack, {direction:"row", gap:200, align:"center"}, h("span", {style:{color:"var(--text-muted)", fontSize:12}}, `${inWl} in allow list`), link(p.id, cnt[k], k)) : link(p.id, cnt[k], k)},
@@ -951,7 +1012,7 @@ function OverviewView(){
         h(E.Stack, {direction:"row", gap:300, align:"center"},
           h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
           h(E.Stack, {direction:"column", gap:50}, h(E.Text, {variant:"title"}, p.name), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
-        h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...OPP_ORDER.filter(k => OPP[k].sec === "opt").map(row)],
+        h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...ks.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...ks.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
         ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
   });
@@ -1077,7 +1138,7 @@ function partnerDefs(p, rows){
   const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
   return [
     {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
-    {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...OPP_ORDER.map(k => OPP[k].title), "No opportunity", "Ignored"]},
+    {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...oppFor(p).map(k => OPP[k].title), "No opportunity", "Ignored"]},
     {key:"wl", label:"Allow list", plural:"Allow list states", icon:"status", type:"list", options:["Marked as added", "Not marked"]},
     {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
     {key:"ap", label:"Approval", plural:"Approval statuses", icon:"status", type:"list", options:present(AP, "ap")},
@@ -1115,12 +1176,13 @@ function PartnerView(p){
     {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
     {key:"pl", label:"Player loads", numeric:true, sortable:true, sortValue:r => r.pl || 0, render:r => r.pl == null ? "--" : int(r.pl)},
     {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")},
-    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)) : r.ign ? "8" : "9", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
+    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)).padStart(2, "0") : r.ign ? "98" : "99", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
   ];
+  cols.push({key:"mix", label:"Status codes", maxWidth:260, sortable:true, sortValue:r => r.mix ? mixSum(r.mix, "55", "64") : -1, render:r => r.group || !r.mix ? (r.group ? "" : "--") : h(E.Tooltip, {text:Object.entries(r.mix).sort((a,b)=>b[1]-a[1]).map(([c,v]) => `${c} (${v}%): ${(MG_CODES.find(x => x[0] === c) || [0, "Not in Magnite's docs"])[1]}`).join("  ·  ")}, h("span", {tabIndex:0, style:{cursor:"help"}}, Object.entries(r.mix).filter(([,v]) => v >= 0.5).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([c,v]) => `${c} ${Math.round(v)}%`).join(" · ")))});
   cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
   const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
   const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
-  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]);
+  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]);
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -1152,7 +1214,21 @@ function PartnerView(p){
       onRowClick: r => { if (r.group) { S.accounts = [r.d.replace(/ \(\d+\)$/,"")]; S.groupBy = false; render(); } else { S.drawer = {d:r.d, pid:p.id}; render(); } },
       totals:{rq:int(s.rq), resp:int(s.resp), im:int(s.im), rev:money(s.rev), net:money(s.net), pl:S.parts.supply ? int(s.pl) : "--", ads:`${int(s.adsYes)} Yes`, ap:`${int(s.approved)} OK`, cn:`${int(s.L)} Live`, fl:`${int(s.actionable)} to act on`, opv:`${int(rows.filter(r => r.opv).length)} open`},
       totalsLabel:`All ${int(rows.length)}`, empty}),
+    p.approval.mode === "statuscode" ? CodeGlossary(p) : null,
     SourcesNote(p, c));
+}
+function CodeGlossary(p){
+  const k = codeRules(p), seen = {};
+  for (const v of Object.values(S.dists[p.id] || {})) for (const x of String(v).split(",")) { const c = x.split(":")[0]; if (c && !MG_KNOWN.has(c)) seen[c] = (seen[c] || 0) + 1; }
+  const rule = {"Fix setup":`${k.setup}%+`, "Fix ads.txt line":`${k.ads}%+`, "Submit for approval":`${k.url}%+ (15 and 63 together)`, "Check traffic quality":`${k.bots}%+ (17, 18, 62 together)`, "Escalate throttling":`${k.thr}%+ (55 and 64 together), Network revenue over $${int(thresholds().hp)}`, "Rejected":"Any share"};
+  const rows = MG_CODES.map(([c, m, a]) => ({id:c, c, m, a, when:rule[a] || ""}))
+    .concat(Object.entries(seen).sort((a,b)=>b[1]-a[1]).map(([c, n]) => ({id:c, c, m:`Not in Magnite's docs (${n} domain${n === 1 ? "" : "s"}).`, a:"Needs review", when:"Only when it's the top code"})));
+  return h(E.Card, {title:`${p.name} status codes`},
+    h(E.Table, {rows, density:"compact", caption:"Status codes", columns:[
+      {key:"c", label:"Code", width:60},
+      {key:"m", label:"Meaning", wrap:true, render:r => h("div", {style:{minWidth:300}}, r.m)},
+      {key:"a", label:"Action in this tool", render:r => r.a === "Fine" ? h(E.StatusText, {status:"success"}, "Fine") : r.a},
+      {key:"when", label:"When (share of the domain's requests)", wrap:true}]}));
 }
 /* ---------- action card: one primary action per list, the rest under More ---------- */
 function copyText(text, okMsg){
@@ -1164,8 +1240,9 @@ function copyAndOpen(rows, list, remove){
   copyText(rows.map(r => r.d).join("\n"), remove ? `Copied ${int(rows.length)} domains. Remove them from allow list ${list.id}.` : `Copied ${int(rows.length)} domains. Paste them into allow list ${list.id}, then tick them here and Mark as added.`);
   window.open(ALLOW.url(list.id), "_blank", "noopener");
 }
-function copySummary(p, rows){
-  copyText([`${p.name}: domains sending requests with 0 impressions (${fmtWindow(S.run.window)})`, ...rows.map(r => `${r.d}: ${int(r.rq)} requests, ${int(r.im)} impressions, ${money(r.net)} Network revenue`)].join("\n"), `Copied a summary of ${int(rows.length)} domains`);
+function copySummary(p, rows, k){
+  const head = ({MG_SETUP:"domains getting status code 16 (no setup for these IDs)", MG_THR:"domains where most requests are throttled (codes 55, 64)", MG_IVT:"domains with requests dropped as bots or invalid traffic (codes 17, 18, 62)"})[k] || "domains sending requests with 0 impressions";
+  copyText([`${p.name}: ${head} (${fmtWindow(S.run.window)})`, ...rows.map(r => `${r.d}: ${int(r.rq)} requests, ${int(r.im)} impressions, ${money(r.net)} Network revenue${r.mix ? ", status codes " + mixText(r.mix) : ""}`)].join("\n"), `Copied a summary of ${int(rows.length)} domains`);
 }
 function ActionCard(p, k, rows, selRows, s, label){
   const n = selRows.length, use = n ? selRows : rows, none = !use.length, lbl = n ? (label ? label + " selected" : "selected") : label;
@@ -1176,10 +1253,10 @@ function ActionCard(p, k, rows, selRows, s, label){
   else if (allowAct && lists.length > 1) primary = MenuBtn("allow-" + p.id, open => h(E.Button, {variant:"primary", size:"sm", icon:"link", disabled:none, onClick:open}, "Copy domains & open allow list"),
     lists.map(x => ({label:`Allow list ${x.id}${x.label ? " · " + x.label : ""}`, icon:"link", onClick:()=>copyAndOpen(use, x, remove)})));
   else if (allowAct) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, title:"No allow list found for this partner. Set it in Settings.", onClick:()=>copyDomains(use)}, "Copy domains");
-  else if (k === "OP_HP") primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copySummary(p, use)}, "Copy summary for partner");
-  else primary = h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, (k ? ({OP_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] : "Export") + " (.xlsx)");
+  else if (["OP_HP","MG_SETUP","MG_THR","MG_IVT"].includes(k)) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copySummary(p, use, k)}, "Copy summary for partner");
+  else primary = h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, (k ? ({OP_ADS:"Export for AdOps", MG_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] : "Export") + " (.xlsx)");
   if (k === "OP_CONN") primary = h(E.Tooltip, {text:"FYI: domains on dedicated tags go to their dedicated allow list, not the default."}, h("span", {style:{display:"inline-flex"}}, primary));
-  const xlsxIsPrimary = !k || ["OP_ADS","OP_APPR","OP_REJ"].includes(k);
+  const xlsxIsPrimary = !k || ["OP_ADS","MG_ADS","OP_APPR","OP_REJ"].includes(k);
   const marked = selRows.filter(r => r.wl);
   const B = (it) => it && h(E.Button, {key:it.label, variant:it.variant || "secondary", size:"sm", icon:it.icon, disabled:it.disabled, title:it.title, onClick:it.onClick}, it.label);
   const copyIsPrimary = allowAct && !lists.length;
@@ -1208,7 +1285,7 @@ function SourcesNote(p, c){
     {label:"CrawlEX read", value:fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
-  if (a.mode === "statuscode") rows.push({label:"Status code rule", value:`Most-requested code per domain. ${(a.approvedCodes||[]).join(", ")} = Approved; ${(a.rejectedCodes||[]).join(", ")} = Rejected; other codes = Needs review; no code = No code yet`});
+  if (a.mode === "statuscode") rows.push({label:"Status code rule", value:"Share of each domain's requests per code; see the status codes card. No code = No code yet."});
   if (a.mode === "gsheet_reject") rows.push({label:"Reject list rule", value:"Domains on the list are Rejected. Every other domain counts as Not rejected."});
   return h(E.Card, {title:"Sources"}, h(E.Stack, {direction:"column", gap:300}, rows.map((r, i) => h(E.Stack, {key:i, direction:"column", gap:50},
     h(E.Text, {variant:"overline"}, r.label), h(E.Text, {variant:"body", style:{overflowWrap:"anywhere"}}, r.value)))));
@@ -1408,7 +1485,13 @@ function ConfigView(){
       return field(p, "Allow list IDs (override)", "allowListIds", "Comma separated; a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the IDs from the Approval Logins sheet, shown in gray.", false, fromSheet ? fromSheet + " (from sheet)" : "None found in the sheet"); })(),
     h(E.SettingRow, {label:"Approval source"}, h(E.Select, {options:modeLabels, value:MODES[p.approval.mode], width:320, onChange:l => { p.approval = Object.assign({}, p.approval, {mode:modeOf(l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }})),
     isSheet(p.approval.mode) ? [field(p, "Sheet id", "sheetId", "The id from the sheet's URL", true), field(p, "Tab", "tab", null, true), field(p, "Domain column", "domainCol", "Column letter", true), field(p, p.approval.mode === "gsheet" ? "Status column" : "Reason column (optional)", "statusCol", "Column letter", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null,
-    p.approval.mode === "statuscode" ? [field(p, "Approved codes", "approvedCodes", "Comma separated", true), field(p, "Rejected codes", "rejectedCodes", "Comma separated. Every other code means Needs review.", true)].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
+    p.approval.mode === "statuscode" ? [
+      field(p, "Fix setup: code 16 share over (%)", "pctSetup", null, true, "20"),
+      field(p, "Fix ads.txt line: code 54 share over (%)", "pctAds", null, true, "20"),
+      field(p, "Submit for approval: codes 15 + 63 share over (%)", "pctUrl", null, true, "20"),
+      field(p, "Check traffic quality: codes 17 + 18 + 62 share over (%)", "pctBots", "Magnite's own docs say to act over 5%", true, "5"),
+      field(p, "Escalate throttling: codes 55 + 64 share over (%)", "pctThrottle", "Also needs Network revenue over the high-potential amount in run settings", true, "80"),
+      field(p, "Rejected codes", "rejectedCodes", "Comma separated. Any share of these = Rejected.", true, "21")].map((x,k)=>h(React.Fragment,{key:k},x)) : null));
   const daysRef = {v:S.settings.windowDays || 7}, exRef = {v:(S.settings.exclude||[]).join("\n")};
   return h(E.Stack, {direction:"column", gap:500},
     h(E.SettingsSection, {title:"Partners"},
@@ -1455,7 +1538,7 @@ function DomainDrawer(){
     const k = x.r.opv, lists = partnerAllow(x.p);
     if (k === "OP_ADS" && x.miss.length) return h(E.LinkButton, {size:"sm", onClick:()=>copyText(x.miss.join("\n"), `Copied the missing ${x.p.name} line${x.miss.length > 1 ? "s" : ""}`)}, "Copy line");
     if ((k === "OP_CONN" || k === "OPT_ADS" || k === "OPT_APPR") && lists.length) return h(E.Stack, {direction:"row", gap:200, wrap:true}, lists.map(l => h(E.LinkButton, {key:l.id, size:"sm", onClick:()=>copyAndOpen([{d}], l, k !== "OP_CONN")}, `Open ${l.label || l.id}`)));
-    if (k === "OP_HP") return h(E.LinkButton, {size:"sm", onClick:()=>copySummary(x.p, [x.r])}, "Copy summary");
+    if (["OP_HP","MG_SETUP","MG_THR","MG_IVT"].includes(k)) return h(E.LinkButton, {size:"sm", onClick:()=>copySummary(x.p, [x.r], k)}, "Copy summary");
     return null;
   };
   const actionCell = x => {

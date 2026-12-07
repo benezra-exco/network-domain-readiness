@@ -71,7 +71,69 @@ def canon(raw):
     return "R"
 
 
-def compute_status(d, p, crawl, conn, appr_map):
+MG_KNOWN = {"0", "10", "15", "16", "17", "18", "21", "54", "55", "60", "62", "63", "64"}
+
+
+def code_rules(p):
+    a = p.get("approval", {})
+
+    def n(v, d):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return d
+    return {"setup": n(a.get("pctSetup"), 20), "ads": n(a.get("pctAds"), 20), "url": n(a.get("pctUrl"), 20),
+            "bots": n(a.get("pctBots"), 5), "thr": n(a.get("pctThrottle"), 80),
+            "rej": {str(c) for c in (a.get("rejectedCodes") or ["21"])}}
+
+
+def parse_mix(v):
+    """'64:92,10:7.5' -> {'64': 92.0, '10': 7.5}"""
+    m = {}
+    for x in str(v or "").split(","):
+        if ":" in x:
+            c, pc = x.split(":", 1)
+            try:
+                m[c] = float(pc)
+            except ValueError:
+                m[c] = 0.0
+    return m or None
+
+
+def mix_sum(m, *cs):
+    return sum(m.get(c, 0) for c in cs)
+
+
+def code_approval(m, k):
+    """Mirrors codeApproval() in the page."""
+    if any(m.get(c, 0) > 0 for c in k["rej"]):
+        return "R"
+    if mix_sum(m, "15", "63") >= k["url"]:
+        return "NW"
+    top = max(m.items(), key=lambda x: x[1])[0] if m else None
+    if top is not None and top not in MG_KNOWN:
+        return "RV"
+    return "A"
+
+
+def code_action(ads_ok, ap, net, m, k, t):
+    """Status-code action for a sending domain; None = use the normal rules. Mirrors codeAction() in the page."""
+    if mix_sum(m, "16") >= k["setup"]:
+        return "MG_SETUP"
+    if ads_ok and mix_sum(m, "54") >= k["ads"]:
+        return "MG_ADS"
+    if ap == "NW":
+        return "OP_APPR"
+    if ap == "R":
+        return None
+    if mix_sum(m, "17", "18", "62") >= k["bots"]:
+        return "MG_IVT"
+    if mix_sum(m, "55", "64") >= k["thr"] and net >= t["hp"]:
+        return "MG_THR"
+    return None
+
+
+def compute_status(d, p, crawl, conn, appr_map, dist=None):
     """Return 'ads|appr|conn|flag' codes. Mirrors the page's computeStatus()."""
     lines = p.get("_lines", [])
     if not lines or not crawl["ok"]:
@@ -96,7 +158,11 @@ def compute_status(d, p, crawl, conn, appr_map):
     elif mode == "gsheet":
         ap = canon(appr_map[d]) if d in appr_map else "NS"
     elif mode == "statuscode":
-        ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NCD"
+        mix = parse_mix((dist or {}).get(d))
+        if mix:
+            ap = code_approval(mix, code_rules(p))
+        else:
+            ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NCD"
     else:  # upload: stored as "<code>" or "<code>|<raw text>"
         ap = appr_map[d].split("|", 1)[0] if d in appr_map else "NS"
     c = conn.get(d, (0, 0, 0, 0))
@@ -130,15 +196,20 @@ OPP_TITLES = {
     "OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect",
     "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps",
     "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved",
+    "MG_SETUP": "Fix setup", "MG_ADS": "Fix ads.txt line", "MG_THR": "Escalate throttling", "MG_IVT": "Check traffic quality",
 }
 
 
-def opportunity(ads, ap, rq, im, net, t):
+def opportunity(ads, ap, rq, im, net, t, mix=None, rules=None):
     """Opportunity / optimization bucket. Mirrors opportunity() in the page."""
     ads_missing = ads in ("N", "NU", "NC")
     ads_ok = ads in ("Y", "YI")
+    if mix and rq > 0:
+        a = code_action(ads_ok, ap, net, mix, rules, t)
+        if a:
+            return a
     ap_ok = ap in ("A", "NR", "NRJ", "NCD")
-    not_sub = ap in ("NS", "NA")
+    not_sub = ap in ("NS", "NA", "NW")
     rej = ap in ("R", "F")
     if rq <= 0:
         if rej:
@@ -269,7 +340,7 @@ def main():
         sources["ovp_supply"] = {"ok": False, "msg": "supply report missing"}
 
     # 5. Approvals
-    appr_maps, part_appr = {}, {}
+    appr_maps, part_appr, dists = {}, {}, {}
     for p in partners:
         mode = p["approval"]["mode"]
         m = {}
@@ -290,6 +361,8 @@ def main():
             if os.path.exists(f):
                 doc = unwrap(load(f))
                 m = dict(doc.get("map", {}))
+                if mode == "statuscode":
+                    dists[p["id"]] = doc.get("dist") or {}
         appr_maps[p["id"]] = m
 
     # 5b. New domains: Network requests in the last 30 days and none in the 30 days before
@@ -333,11 +406,12 @@ def main():
         for d, accts in rows:
             if excluded(d):
                 continue
-            s = compute_status(d, p, crawl, conns[p["id"]], appr_maps[p["id"]])
+            dist = dists.get(p["id"])
+            s = compute_status(d, p, crawl, conns[p["id"]], appr_maps[p["id"]], dist)
             ads, apv, cn, fl = s.split("|")
             net = sum(v for _, v in accts)
             c4 = conns[p["id"]].get(d, (0, 0, 0, 0))
-            op = opportunity(ads, apv, c4[0], c4[1], net, thr)
+            op = opportunity(ads, apv, c4[0], c4[1], net, thr, parse_mix(dist.get(d)) if dist else None, code_rules(p))
             st[d] = s + "|" + op
             pl = part_supply["rows"].get(d, 0) if part_supply else None
             low = part_supply is not None and net < low_rev and pl < low_pl

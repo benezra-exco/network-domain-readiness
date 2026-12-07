@@ -11,7 +11,7 @@ Writes a Markdown digest to OUT_MD and prints a one-line push summary.
 import glob, json, os, sys
 from datetime import datetime, timezone
 
-OPP = {"OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect", "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps", "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved"}
+OPP = {"OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect", "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps", "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved", "MG_SETUP": "Fix setup", "MG_ADS": "Fix ads.txt line", "MG_THR": "Escalate throttling", "MG_IVT": "Check traffic quality"}
 
 
 def load(p):
