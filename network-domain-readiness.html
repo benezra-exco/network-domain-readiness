@@ -65,6 +65,7 @@ const DEFAULT_PARTNERS = [
   {id:"triplelift",name:"TripleLift",demandPartner:["Triplelift"],demandType:[],ssps:["Triplelift"],approval:{mode:"gsheet_reject",sheetId:"15sU2pdmQST2ILAQTbDRpbWWk3godWYnlDrFQqTwOfEY",tab:"Rejected Domains",domainCol:"A",statusCol:"B"}},
   {id:"nexxen",name:"Nexxen (Unruly)",demandPartner:["Unruly"],demandType:[],ssps:["Unruly"],approval:{mode:"allowlist"}},
   {id:"pubmatic",name:"PubMatic oRTB",demandPartner:["Pubmatic"],demandType:["RTB"],ssps:["Pubmatic- oRTB"],approval:{mode:"upload"}},
+  {id:"pubmatic-prebid",name:"PubMatic Prebid",demandPartner:["Pubmatic"],demandType:["PREBID"],ssps:["Pubmatic- Prebid"],approval:{mode:"upload"}},
   {id:"index",name:"Index Exchange oRTB",demandPartner:["Indexexchange"],demandType:["RTB"],ssps:["Index oRTB"],allowListIds:["oRTB WL 6501260"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"index-prebid",name:"Index Exchange Prebid",demandPartner:["Indexexchange"],demandType:["PREBID"],ssps:["Index- Prebid"],allowListIds:["Prebid WL 6501225"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
@@ -73,7 +74,7 @@ const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoad
 const GDA = {sheetId:"1MSFnHd49XcH6HXEGHvV4bPEFW7R5Qo_AHfC10IxlcqE", tab:"Ignored Domains - Tool"};
 /* Default allow lists (Cedato) per partner: "Ex.co - Approval Logins", column A = partner, column E = allow list IDs. Only A and E are read. */
 const ALLOW = {sheetId:"19z1vpX9y-FL_hWxub-8YuWBw1Aj8J7YYM4-uLuWzdxI", tab:"OVP - WEB (Seat - 368531133)", url:id => `https://dashboard.cedato.com/list/manage/${id}`};
-const ALLOW_DEFAULT_NAME = {triplelift:"Triplelift", nexxen:"Unruly", pubmatic:"Pubmatic", index:"Index Exchange", "index-prebid":"Index Exchange", magnite:"Rubicon"};
+const ALLOW_DEFAULT_NAME = {triplelift:"Triplelift", nexxen:"Unruly", pubmatic:"Pubmatic", "pubmatic-prebid":"Pubmatic", index:"Index Exchange", "index-prebid":"Index Exchange", magnite:"Rubicon"};
 const GDA_HEADER = ["Key","Domain","Demand partner","Opportunity","Reason","Note","Ignored by","Ignored at","Expires","Status","Updated by","Updated at"];
 const IGNORE_REASONS = ["Google can't be added","Partner doesn't monetize this GEO","Low US traffic","Outstream unit / not relevant","Partner declined","Publisher declined","Already in progress","Other"];
 const MODES = {
