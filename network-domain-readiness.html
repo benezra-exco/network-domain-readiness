@@ -199,7 +199,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
@@ -370,12 +370,21 @@ function wlIndex(){ if (S._wlIdx && S._wlIdx.src === S.wl) return S._wlIdx.map; 
 function wlOf(d, pid){ return wlIndex().get(`${d}|${pid}`) || null; }
 async function markAllowList(p, rows, added){
   if (!rows.length) return;
-  const now = new Date().toISOString(), lists = partnerAllow(p).map(x => x.id);
+  const now = new Date().toISOString(), lists = partnerAllow(p).map(x => x.id), docs = [];
   try {
-    for (const r of rows) await S.db.doc(`wl/${wlId(r.d, p.id)}`).set({domain:r.d, partner:p.id, partnerName:p.name, lists, status:added ? "added" : "removed", by:S.me || null, byName:S.meName || "", at:now});
+    for (const r of rows) {
+      const id = wlId(r.d, p.id), prev = S.wl.find(x => x.id === id);
+      const first = prev && (prev.addedAt || (prev.status === "added" ? prev.at : null));
+      /* The first add date is kept, so the impact keeps measuring from the day the domain was really added. */
+      const x = {domain:r.d, partner:p.id, partnerName:p.name, lists, status:added ? "added" : "removed", by:S.me || null, byName:S.meName || "", at:now,
+        addedAt: added ? (prev && prev.status === "added" && first ? first : now) : (first || null), addedByName: added && !(prev && prev.status === "added") ? (S.meName || "") : ((prev && (prev.addedByName || prev.byName)) || ""),
+        removedAt: added ? null : now, gs:false};
+      await S.db.doc(`wl/${id}`).set(x); docs.push(Object.assign({id}, x));
+    }
     S.sel[p.id] = []; S.newSel = [];
     toast(added ? `Marked ${rows.length} as added to ${p.name}'s allow list` : `Unmarked ${rows.length}`);
-  } catch (e) { writeErr(e); }
+  } catch (e) { writeErr(e); return; }
+  if (backupSheet()) backupAdds(docs).catch(e => toast(`Marked, but the backup sheet wasn't updated (${mcpMsg(e)}). Use Back up on Added to allow list.`, "error"));
 }
 function missingLines(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.lines.filter(l => cr.missing[l] && cr.missing[l].has(d)) : []; }
 function isLow(net, pl){ const s = S.settings; return net < (+s.lowRevenue || 10) && (pl || 0) < (+s.lowPlayerLoads || 2500); }
@@ -454,6 +463,7 @@ async function boot(){
   db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
   db.doc("config/allowlists").onSnapshot(s => { S.allow = s.exists ? s.data() : null; render(); }, e => console.warn(e));
   db.collection("wl").onSnapshot(snap => { S.wl = snap.docs.map(d => Object.assign({id:d.id}, d.data())); render(); }, e => console.warn(e));
+  db.collection("impact").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.impact = m; render(); }, e => console.warn(e));
   db.collection("ignores").onSnapshot(snap => { S.ignores = snap.docs.map(d => Object.assign({id:d.id}, d.data())); S.ignoresLoaded = true; render(); }, e => console.warn(e));
   db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
     clearTimeout(timer); S.loadErr = null; S.runsLoaded = true;
@@ -516,7 +526,7 @@ async function savePartners(){
 }
 async function saveSettings(patch){
   const cur = Object.assign({}, DEFAULT_SETTINGS, S.settings), num = (v, d) => (v === "" || v == null || isNaN(+v)) ? d : Math.max(0, +v);
-  const next = {windowDays:Math.max(1, Math.min(31, num(patch.windowDays, cur.windowDays) || 7)), exclude:patch.exclude ?? cur.exclude ?? [], lowRevenue:num(patch.lowRevenue, cur.lowRevenue), lowPlayerLoads:num(patch.lowPlayerLoads, cur.lowPlayerLoads),
+  const next = {...S.settings, windowDays:Math.max(1, Math.min(31, num(patch.windowDays, cur.windowDays) || 7)), exclude:patch.exclude ?? cur.exclude ?? [], lowRevenue:num(patch.lowRevenue, cur.lowRevenue), lowPlayerLoads:num(patch.lowPlayerLoads, cur.lowPlayerLoads),
     rejectHigh:num(patch.rejectHigh, cur.rejectHigh), highPotential:num(patch.highPotential, cur.highPotential), optMinRequests:num(patch.optMinRequests, cur.optMinRequests), updatedAt:new Date().toISOString()};
   try { await S.db.doc("config/settings").set(next); toast("Run settings saved"); } catch (e) { writeErr(e); }
 }
@@ -918,6 +928,113 @@ async function refreshApprovals(onlyPid){
   else toast(`Approvals refreshed: ${ok.join(", ")}`);
 }
 
+/* ============================ allow list adds: impact (actual OVP numbers) and sheet backup ============================ */
+const IMPACT_BEFORE = 7, IMPACT_MAX_DAYS = 180;
+const dayStr = d => d.toISOString().slice(0,10);
+function shiftDay(s, n){ const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return dayStr(d); }
+function dayDiff(a, b){ return Math.round((new Date(b + "T00:00:00Z") - new Date(a + "T00:00:00Z")) / 86400000); }
+const addDayOf = x => String(x.addedAt || x.at || "").slice(0,10);
+/* Every pair ever marked added (also ones unmarked later, so their history stays). */
+function addPairs(){ return S.wl.filter(x => x.status === "added" || x.addedAt); }
+/* Reads OVP by day for each marked domain, for that partner only (its demandPartner/demandType), and stores before / since / last-7 sums.
+   Before = the 7 full days before the add day. Since = the add day to yesterday (the add day is partly before the add). Now = the last 7 days of that. */
+async function refreshImpact(onlyPid){
+  if (!S.mcp || S.impactBusy) return;
+  S.impactBusy = true; render();
+  const yest = shiftDay(dayStr(new Date()), -1), done = [], failed = [];
+  try {
+    const T = await resolveTools();
+    const byP = new Map(); for (const x of addPairs()) { if (onlyPid && x.partner !== onlyPid) continue; if (!byP.has(x.partner)) byP.set(x.partner, []); byP.get(x.partner).push(x); }
+    for (const [pid, xs] of byP) {
+      const p = partners().find(q => q.id === pid); if (!p) continue;
+      try {
+        const first = xs.map(addDayOf).sort()[0];
+        const start = [shiftDay(first, -IMPACT_BEFORE), shiftDay(yest, -IMPACT_MAX_DAYS)].sort()[1];
+        const names = [...new Set(xs.flatMap(x => [x.domain, "www." + x.domain]))];
+        const day = {}; // domain -> date -> [rq, im, rev]
+        for (let i = 0; i < names.length; i += 100) {
+          for (let page = 1; page < 20; page++) {
+            const f = {startDate:start + " 00:00:00", endDate:yest + " 23:59:59", timezone:"UTC", adSourceOwner:["Network"], demandPartner:p.demandPartner, domainDetected:names.slice(i, i + 100), pageSize:10000, pageNumber:page};
+            if (p.demandType && p.demandType.length) f.demandType = p.demandType;
+            const rows = reportRows(await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected","date"], metrics:["adRequest","impressions","revenue"], filters:f}}));
+            for (const r of rows) { const d = norm(r.domainDetected), dt = String(r.date).slice(0,10); const o = (day[d] ||= {}); const v = (o[dt] ||= [0,0,0]); v[0] += r.adRequest || 0; v[1] += r.impressions || 0; v[2] += r.revenue || 0; }
+            if (rows.length < 10000) break;
+          }
+        }
+        const out = {};
+        for (const x of xs) {
+          const a = addDayOf(x), dd = day[x.domain] || {}, sum = (from, to) => { const t = [0,0,0]; for (const [dt, v] of Object.entries(dd)) if (dt >= from && dt <= to) { t[0] += v[0]; t[1] += v[1]; t[2] += v[2]; } return t.map((n,k) => k === 2 ? Math.round(n*100)/100 : n); };
+          const bFrom = [shiftDay(a, -IMPACT_BEFORE), start].sort()[1], nowFrom = [a, shiftDay(yest, -6)].sort()[1];
+          const firstReq = Object.keys(dd).filter(dt => dt >= a && dd[dt][0] > 0).sort()[0] || "";
+          out[x.domain] = {add:a, b:sum(bFrom, shiftDay(a, -1)), bd:Math.max(0, dayDiff(bFrom, a)), s:sum(a, yest), sd:Math.max(0, dayDiff(a, yest) + 1), n:sum(nowFrom, yest), nd:Math.max(0, dayDiff(nowFrom, yest) + 1), first:firstReq};
+        }
+        const doc = {partner:pid, readAt:new Date().toISOString(), end:yest, rows:out};
+        await S.db.doc(`impact/${pid}`).set(doc); S.impact[pid] = doc; done.push(p.name);
+      } catch (e) { failed.push(`${p.name}: ${mcpMsg(e)}`); }
+    }
+    if (backupSheet() && done.length) { try { await backupImpact(); } catch (e) { failed.push(`backup sheet: ${mcpMsg(e)}`); } }
+    toast(failed.length ? `Updated ${done.length}. Not updated: ${failed.join("; ")}` : `Impact updated to ${yest}${done.length ? "" : " (nothing marked yet)"}`, failed.length ? "error" : undefined);
+  } catch (e) { toast("Couldn't read OVP (" + mcpMsg(e) + ").", "error"); }
+  finally { S.impactBusy = false; render(); }
+}
+/* One row per pair, with the numbers ready for the view, export and backup. */
+function impactRows(){
+  const dom = new Map(domainRows().map(r => [r.d, r])), names = new Map(partners().map(p => [p.id, p.name]));
+  const per = (v, n) => n > 0 ? v / n : null;
+  return addPairs().map(x => {
+    const im = (S.impact[x.partner] && S.impact[x.partner].rows[x.domain]) || null, r = dom.get(x.domain);
+    const o = {id:x.id, domain:x.domain, partner:x.partner, partnerName:names.get(x.partner) || x.partnerName, acct:r ? r.acct : "", net:r ? r.net : 0, add:addDayOf(x), by:x.addedByName || x.byName || "", removed:x.status !== "added", removedAt:x.removedAt || (x.status !== "added" ? x.at : ""), gs:!!x.gs, read:!!im};
+    if (im) Object.assign(o, {bRq:per(im.b[0], im.bd), nRq:per(im.n[0], im.nd), bRev:per(im.b[2], im.bd), nRev:per(im.n[2], im.nd), bIm:per(im.b[1], im.bd), nIm:per(im.n[1], im.nd), sRev:im.s[2], sRq:im.s[0], sIm:im.s[1], sd:im.sd, nd:im.nd, first:im.first});
+    o.dRev = o.nRev != null ? o.nRev - (o.bRev || 0) : null;
+    o.st = o.removed ? "Removed" : !im ? "Not read yet" : o.nIm > 0 ? "Live" : o.nRq > 0 ? "Requests, no imps" : "No requests yet";
+    return o;
+  });
+}
+/* Backup sheet (team drive): "Allow list adds" is an append-only log of every mark; "Allow list impact" is rewritten on each refresh. */
+const BK_ADDS = "Allow list adds", BK_IMPACT = "Allow list impact";
+const BK_ADDS_HEAD = ["Key","Domain","Partner","Allow lists","Status","Added on","Added by","Removed on","Marked by","Marked at"];
+const BK_IMPACT_HEAD = ["Domain","Partner","Account","Added on","Added by","Status","Requests/day before","Requests/day now","Impressions/day before","Impressions/day now","Revenue/day before","Revenue/day now","Change in revenue/day","Revenue since added","Days since added","First requests","Read up to"];
+function backupSheet(){ const b = S.settings && S.settings.backupSheet; return b && b.sheetId ? b.sheetId : null; }
+function sheetIdFrom(v){ const m = String(v||"").match(/\/d\/([A-Za-z0-9_-]{20,})/); return m ? m[1] : String(v||"").trim(); }
+async function bkHeader(tab, head){
+  const col = String.fromCharCode(64 + head.length);
+  const v = await gdaCall("get_values", {spreadsheetId:backupSheet(), range:`'${tab}'!A1:${col}1`});
+  if (!v || !v.values || !v.values.length || !String(v.values[0][0]||"").trim()) await gdaCall("update_values", {spreadsheetId:backupSheet(), range:`'${tab}'!A1:${col}1`, values:[head]});
+}
+async function backupAdds(docs){
+  if (!backupSheet() || !S.mcp || !docs.length) return false;
+  await bkHeader(BK_ADDS, BK_ADDS_HEAD);
+  const names = new Map(partners().map(p => [p.id, p.name]));
+  await gdaCall("append_values", {spreadsheetId:backupSheet(), range:`'${BK_ADDS}'!A1`, values:docs.map(x => [x.id, x.domain, names.get(x.partner) || x.partnerName, (x.lists||[]).join(", "), x.status === "added" ? "Added" : "Removed", String(x.addedAt || (x.status === "added" ? x.at : "")).slice(0,10), x.addedByName || (x.status === "added" ? x.byName || "" : ""), String(x.removedAt || "").slice(0,10), x.byName || "", x.at])});
+  for (const d of docs) await S.db.doc(`wl/${d.id}`).update({gs:true});
+  return true;
+}
+async function backupAllAdds(){
+  const pending = S.wl.filter(x => !x.gs);
+  if (!pending.length) { toast("Every mark is already in the backup sheet."); return; }
+  try { await backupAdds(pending); toast(`Backed up ${pending.length} marks to the sheet`); } catch (e) { toast(`Backup failed (${mcpMsg(e)}). Check that the sheet has a tab named "${BK_ADDS}".`, "error"); }
+}
+async function backupImpact(){
+  if (!backupSheet()) return;
+  const rows = impactRows().sort((a,b) => a.partnerName.localeCompare(b.partnerName) || a.domain.localeCompare(b.domain));
+  const r2 = v => v == null ? "" : Math.round(v*100)/100, r0 = v => v == null ? "" : Math.round(v);
+  const end = Object.values(S.impact).map(x => x.end).sort().pop() || "";
+  const values = [BK_IMPACT_HEAD, ...rows.map(o => [o.domain, o.partnerName, o.acct, o.add, o.by, o.st, r0(o.bRq), r0(o.nRq), r0(o.bIm), r0(o.nIm), r2(o.bRev), r2(o.nRev), r2(o.dRev), r2(o.sRev), o.sd ?? "", o.first || "", end])];
+  const old = await gdaCall("get_values", {spreadsheetId:backupSheet(), range:`'${BK_IMPACT}'!A:A`});
+  const blank = Array(BK_IMPACT_HEAD.length).fill("");
+  for (let n = ((old && old.values) || []).length; values.length < n; ) values.push(blank);
+  await gdaCall("update_values", {spreadsheetId:backupSheet(), range:`'${BK_IMPACT}'!A1:Q${values.length}`, values});
+}
+async function saveBackupSheet(v){
+  const id = sheetIdFrom(v);
+  try { await S.db.doc("config/settings").set(Object.assign({}, S.settings, {backupSheet: id ? {sheetId:id} : null, updatedAt:new Date().toISOString()})); } catch (e) { writeErr(e); return; }
+  if (!id) { toast("Backup sheet removed"); return; }
+  if (!S.mcp) { toast("Backup sheet saved"); return; }
+  S.settings = Object.assign({}, S.settings, {backupSheet:{sheetId:id}});
+  try { await bkHeader(BK_ADDS, BK_ADDS_HEAD); await bkHeader(BK_IMPACT, BK_IMPACT_HEAD); toast("Backup sheet saved and reachable"); }
+  catch (e) { toast(`Saved, but the sheet couldn't be written (${mcpMsg(e)}). It needs tabs named "${BK_ADDS}" and "${BK_IMPACT}" and edit access for you.`, "error"); }
+}
+
 /* ============================ ignore (tool is the record, GDA tab is the backup) ============================ */
 function ignoreId(d, pid, op){ return `${d}~${pid}~${op}`.replace(/[^A-Za-z0-9_\-.~:@+]/g, "_").slice(0, 190); }
 function openIgnore(p, rows){
@@ -1053,7 +1170,7 @@ function status(map, code, tip){
 }
 function sidebarItems(){
   return [
-    {label:"Actions", icon:"targeting", children:[{id:"overview", label:"Overview"}, {id:"new", label:"New domains"}, {id:"ignored", label:"Ignored"}]},
+    {label:"Actions", icon:"targeting", children:[{id:"overview", label:"Overview"}, {id:"new", label:"New domains"}, {id:"adds", label:"Added to allow list"}, {id:"ignored", label:"Ignored"}]},
     {label:"Partners", icon:"demand", children:partners().map(p => ({id:"p-"+p.id, label:p.name}))},
     {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Data sources"}, {id:"config", label:"Settings"}]}
   ];
@@ -1070,13 +1187,14 @@ function App(){
   else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; if (p) sub = runLine(p.id); body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
   else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
   else if (v === "ignored") { title = "Ignored"; body = IgnoredView(); }
+  else if (v === "adds") { title = "Added to Allow List"; body = AddsView(); }
   else if (v === "new") { title = "New Domains"; body = NewDomainsView(); }
   else if (v === "approvals") { title = "Data Sources"; body = ApprovalsView(); }
   else if (v === "config") { title = "Settings"; body = ConfigView(); }
   else body = OverviewView();
   if (S.config && !S.run && (v === "approvals" || v === "config")) { body = v === "approvals" ? ApprovalsView() : ConfigView(); title = v === "approvals" ? "Data Sources" : "Settings"; }
   const curP = v.startsWith("p-") && S.run ? partners().find(x => "p-"+x.id === v) : null;
-  const active = v.startsWith("p-") || ["overview","accounts","approvals","config","ignored","new"].includes(v) ? v : "overview";
+  const active = v.startsWith("p-") || ["overview","accounts","approvals","config","ignored","new","adds"].includes(v) ? v : "overview";
   const navFlat = sidebarItems().flatMap(g => g.children);
   return h("div", {className:"ndr-layout"},
     h("div", {className:"ndr-side"},
@@ -1566,6 +1684,62 @@ function IgnoredView(){
         {key:"act", label:"", render:x => x.st === "Active" && S.canWrite !== false ? h(E.LinkButton, {onClick:()=>restoreIgnore(x)}, "Restore") : ""}]}));
 }
 
+/* ---------- added to allow list: what each add did for that partner (actual OVP numbers) ---------- */
+function AddsView(){
+  const all = impactRows();
+  const reads = Object.values(S.impact).map(x => x.readAt).sort(), oldest = reads[0], end = Object.values(S.impact).map(x => x.end).sort().pop();
+  const stale = all.some(o => !o.read) || !oldest || daysAgo(oldest) >= 1;
+  if (stale && !S._impactAuto && S.mcp && S.canWrite !== false && all.length) { S._impactAuto = true; setTimeout(() => refreshImpact(), 0); }
+  const pNames = [...new Set(all.map(o => o.partnerName))].sort();
+  const q = S.addsQ.toLowerCase();
+  const list = all.filter(o => (S.addsF === "All" || (S.addsF === "Removed") === o.removed) && (S.addsP === "All partners" || o.partnerName === S.addsP) && (!q || o.domain.includes(q) || o.acct.toLowerCase().includes(q)));
+  const act = list.filter(o => !o.removed && o.read);
+  const tot = k => act.reduce((a, o) => a + (o[k] || 0), 0);
+  const unsynced = S.wl.filter(x => !x.gs).length, bk = backupSheet();
+  const perDay = v => v == null ? "--" : money(v), perDayN = v => v == null ? "--" : int(Math.round(v));
+  const head = (label, tip) => h(E.Tooltip, {text:tip}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, label));
+  const stTone = {"Live":"success", "Requests, no imps":"warning", "No requests yet":"error", "Removed":undefined, "Not read yet":undefined};
+  return h(E.Stack, {direction:"column", gap:500},
+    h(E.Grid, {min:170, gap:500},
+      h(E.MetricTile, {label:S.addsF === "Removed" ? "Domains removed" : "Domains added", value:int(list.filter(o => S.addsF === "Removed" || !o.removed).length)}),
+      h(E.MetricTile, {label:"Getting requests now", value:int(act.filter(o => o.nRq > 0).length)}),
+      h(E.MetricTile, {label:`Revenue/day now (before: ${money(tot("bRev"))})`, value:money(tot("nRev")), delta: tot("bRev") > 0 ? Math.round((tot("nRev") / tot("bRev") - 1) * 1000) / 10 : undefined}),
+      h(E.MetricTile, {label:"Revenue since added", value:money(tot("sRev"))})),
+    h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.addsQ, onSearch:e => { S.addsQ = e && e.target ? e.target.value : ""; render(); }},
+      h(E.SegmentedControl, {items:["Added","Removed","All"], value:S.addsF, onChange:v => { S.addsF = v; render(); }}),
+      h(E.Select, {options:["All partners", ...pNames], value:S.addsP, width:200, onChange:v => { S.addsP = v; render(); }}),
+      h(E.Button, {variant:"secondary", size:"sm", icon:"restart", loading:S.impactBusy, disabled:!S.mcp || S.canWrite === false || !all.length, title:"Read OVP again by day for every added domain", onClick:()=>refreshImpact()}, "Refresh numbers"),
+      h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!list.length || !S.downloads || typeof XLSX === "undefined", onClick:()=>exportAdds(list)}, "Export (.xlsx)"),
+      bk ? h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append marks that aren't in the backup sheet yet", onClick:backupAllAdds}, unsynced ? `Back up ${unsynced} to sheet` : "Backup is up to date") : h(E.LinkButton, {onClick:()=>go("config")}, "Set up the backup sheet"),
+      bk ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${bk}/edit`}, "Open backup sheet") : null),
+    Txt("muted", end ? `OVP for each partner on its own domains, read up to ${end} (UTC)${oldest ? ", " + fmtDate(oldest) : ""}. Before = the 7 days before the add. Now = the last 7 days since the add (fewer when added recently).` : (S.impactBusy ? "Reading OVP by day for every added domain" : "Not read yet")),
+    h(E.Table, {rows:list, minWidth:1500, density:"compact", caption:"Domains added to allow lists", defaultSort:{key:"dRev", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh",
+      empty:h(E.EmptyState, {icon:"info", title:"Nothing here"}, "Mark domains as added from a partner's Connect list; they stay here with their numbers."),
+      columns:[
+        {key:"domain", label:"Domain", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.drawer = {d:o.domain, pid:o.partner}; render(); }}, o.domain)},
+        {key:"partnerName", label:"Partner", sortable:true},
+        {key:"acct", label:"Account", sortable:true, render:o => o.acct || "--"},
+        {key:"add", label:"Added", sortable:true, render:o => `${o.add}${o.by ? " · " + o.by : ""}`},
+        {key:"st", label:"Now", sortable:true, render:o => h(E.StatusText, {status:stTone[o.st]}, o.st)},
+        {key:"bRq", label:head("Requests/day before", "Average per day, 7 days before the add"), numeric:true, sortable:true, render:o => perDayN(o.bRq)},
+        {key:"nRq", label:head("Requests/day now", "Average per day, last 7 days since the add"), numeric:true, sortable:true, render:o => perDayN(o.nRq)},
+        {key:"nIm", label:"Imps/day now", numeric:true, sortable:true, render:o => perDayN(o.nIm)},
+        {key:"bRev", label:"Revenue/day before", numeric:true, sortable:true, render:o => perDay(o.bRev)},
+        {key:"nRev", label:"Revenue/day now", numeric:true, sortable:true, render:o => perDay(o.nRev)},
+        {key:"dRev", label:"Change/day", numeric:true, sortable:true, render:o => o.dRev == null ? "--" : h(E.StatusText, {status:o.dRev > 0 ? "success" : o.dRev < 0 ? "error" : undefined}, `${o.dRev >= 0 ? "+" : "-"}${money(Math.abs(o.dRev))}`)},
+        {key:"sRev", label:head("Revenue since added", "From the add day to the last full day"), numeric:true, sortable:true, render:o => o.sRev == null ? "--" : money(o.sRev)},
+        {key:"first", label:"First requests", sortable:true, render:o => o.first || "--"},
+        {key:"gs", label:"Backup", render:o => !bk ? "--" : o.gs ? "Backed up" : "Pending"}]}));
+}
+async function exportAdds(list){
+  const r2 = v => v == null ? "" : Math.round(v*100)/100, r0 = v => v == null ? "" : Math.round(v);
+  const aoa = [BK_IMPACT_HEAD, ...list.map(o => [o.domain, o.partnerName, o.acct, o.add, o.by, o.st, r0(o.bRq), r0(o.nRq), r0(o.bIm), r0(o.nIm), r2(o.bRev), r2(o.nRev), r2(o.dRev), r2(o.sRev), o.sd ?? "", o.first || "", Object.values(S.impact).map(x => x.end).sort().pop() || ""])];
+  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = aoa[0].map((_, i) => ({wch: i < 3 ? 28 : 16}));
+  XLSX.utils.book_append_sheet(wb, ws, "Added to allow list");
+  try { const r = await S.downloads.save({filename:`Allow_list_adds_${dayStr(new Date())}.xlsx`, data:new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"}))}); if (r && r.status === "saved") toast("Exported"); }
+  catch (e) { if (e && e.code !== "cancelled" && e.code !== "declined") toast("Export didn't save (" + (e.code||"error") + "). Try again.", "error"); }
+}
+
 /* ---------- accounts ---------- */
 function AccountsView(){
   const comp = computed(); const ps = partners(); const doms = domainRows();
@@ -1725,6 +1899,9 @@ function ConfigView(){
         h(E.SettingRow, {label:"High potential, 0 imps: Network revenue over ($)"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.highPotential ?? 500), width:120, onChange:e => { S._hp = e.target.value; }})),
         h(E.SettingRow, {label:"Optimization: requests over (per window)", hint:"Sending domains with 0 impressions below this are left out as noise"}, h(E.TextField, {type:"number", defaultValue:String(S.settings.optMinRequests ?? 20000), width:120, onChange:e => { S._opt = e.target.value; }})),
         h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveSettings({windowDays:S._days ?? daysRef.v, exclude:String(S._excl ?? exRef.v).split("\n").map(x=>x.trim()).filter(Boolean), lowRevenue:S._lowRev, lowPlayerLoads:S._lowPl, rejectHigh:S._rej, highPotential:S._hp, optMinRequests:S._opt})}, "Save run settings"))),
+      h(E.SettingsGroup, {title:"Backup sheet", description:`A Google Sheet (e.g. on the team drive) with two tabs: "${BK_ADDS}" (every allow list mark, appended) and "${BK_IMPACT}" (the impact table, rewritten on each refresh).`},
+        h(E.SettingRow, {label:"Sheet link or id"}, h(E.TextField, {defaultValue:backupSheet() ? `https://docs.google.com/spreadsheets/d/${backupSheet()}/edit` : "", placeholder:"https://docs.google.com/spreadsheets/d/…", width:420, onChange:e => { S._bk = e.target.value; }})),
+        h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", disabled:S.canWrite === false, onClick:()=>saveBackupSheet(S._bk ?? (backupSheet() || ""))}, "Save backup sheet"))),
       h(E.SettingsGroup, {title:"Older metrics", description:"The action items, connection breakdown, ad responses and change log from the previous version. Hidden by default; this only changes your own view."},
         h(E.SettingRow, {label:"Show older metrics"}, h(E.Toggle, {checked:S.legacy, onChange:v => { S.legacy = v; try { localStorage.setItem("ndr.legacy", v ? "1" : "0"); } catch {} render(); }}))),
       h(E.Alert, {status:"info"}, "Daily refresh runs at 06:47 Asia/Jerusalem and the weekly digest on Mondays at 08:13, as Claude scheduled tasks on Ben's machine. Run now uses the same pipeline.")));
