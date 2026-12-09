@@ -199,7 +199,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
@@ -1293,7 +1293,7 @@ function OverviewView(){
   const t = thresholds();
   const link = (pid, n, op) => n ? h(E.LinkButton, {onClick:()=>openFiltered(pid, "op", [OPP[op].title])}, int(n)) : h("span", {style:{color:"var(--text-muted)"}}, "0");
   let oppTotal = 0, optTotal = 0;
-  const cards = partners().map(p => {
+  const cards = partners().map((p, order) => {
     const rows = oppRows(p.id).filter(visible);
     const present = rows.filter(r => r.rq > 0).length, pct = rows.length ? Math.round(100*present/rows.length) : 0;
     const cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0; const ks = OPP_ORDER.filter(k => !OPP[k].mode);
@@ -1308,15 +1308,19 @@ function OverviewView(){
     const row = k => Object.assign({label:OPP[k].title, help:help(k) + (k === "OP_CONN" && inWl ? ` ${inWl} marked as added to the allow list.` : ""),
       value: k === "OP_CONN" && inWl ? h(E.Stack, {direction:"row", gap:200, align:"center"}, h("span", {style:{color:"var(--text-muted)", fontSize:12}}, `${inWl} in allow list`), link(p.id, cnt[k], k)) : link(p.id, cnt[k], k)},
       cnt[k] && OPP[k].tag ? {tag:OPP[k].tag, tagStatus:OPP[k].tone === "error" ? "error" : "warning"} : {});
-    return h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
+    const nOpp = OPP_ORDER.filter(k => OPP[k].sec === "opp").reduce((a, k) => a + cnt[k], 0);
+    return {order, rev, cov: rows.length ? present / rows.length : 0, opp:nOpp, el: h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
       h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         h(E.Stack, {direction:"row", gap:300, align:"center"},
           h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
           h(E.Stack, {direction:"column", gap:50}, h(E.Stack, {direction:"row", gap:200, align:"center", wrap:true}, h(E.Text, {variant:"title"}, p.name), mgBadge), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
         h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...ks.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...ks.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
-        ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)));
+        ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)))};
   });
+  const [sortBy, sortDir] = S.ovSort.split("|"), SORT_KEY = {"Revenue":"rev", "Coverage %":"cov", "Opportunities":"opp"}[sortBy];
+  const setSort = v => { S.ovSort = v; try { localStorage.setItem("ndr.ovSort", v); } catch {} render(); };
+  if (SORT_KEY) cards.sort((a, b) => (sortDir === "asc" ? 1 : -1) * (a[SORT_KEY] - b[SORT_KEY]) || a.order - b.order);
   const nd = newDomainRows(), ndBig = nd.filter(r => r.rev >= (+S.settings.lowRevenue || 10));
   return h(E.Stack, {direction:"column", gap:500},
     AccountFilterBar(),
@@ -1327,7 +1331,11 @@ function OverviewView(){
       h(E.MetricTile, {label:"Network revenue", value:money(netTotal)}),
       h(E.MetricTile, {label:"Opportunities", value:int(oppTotal)}),
       h(E.MetricTile, {label:"Optimization", value:int(optTotal)})),
-    h(E.Grid, {min:300, gap:500}, cards));
+    h(E.Stack, {direction:"row", gap:300, align:"center", wrap:true},
+      Txt("muted", "Sort partners by"),
+      h(E.SegmentedControl, {size:"sm", items:["Revenue","Coverage %","Opportunities","Default"], value:sortBy, onChange:v => setSort(`${v}|${v === sortBy ? sortDir : "desc"}`)}),
+      SORT_KEY ? h(E.Button, {variant:"secondary", size:"sm", icon:sortDir === "asc" ? "arrow-up" : "arrow-down", onClick:()=>setSort(`${sortBy}|${sortDir === "asc" ? "desc" : "asc"}`)}, sortDir === "asc" ? "Low to high" : "High to low") : null),
+    h(E.Grid, {min:300, gap:500}, cards.map(c => c.el)));
 }
 function LegacyOverview(){
   const comp = computed();
