@@ -1,4 +1,5 @@
 <title>Network Domain Readiness</title>
+<meta name="claude:search" content="An internal console that tracks which website domains are ready for each network ad partner: ads.txt lines found, partner approval status and revenue. People filter partner cards and domain tables, mark domains added to allow lists and export lists. Laid out as a light product dashboard with a sidebar, metric tiles and data tables.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap">
 <link rel="stylesheet" href="exco/tokens.css">
@@ -198,13 +199,46 @@ const S = {
   db:null, mcp:null, user:null, downloads:null, me:null, meName:"", canWrite:null,
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
-  approvals:{}, maps:{}, dists:{}, versions:{},
+  approvals:{}, maps:{}, dists:{}, mapVer:{}, apprV:0, versions:{},
   view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
 let rerender = () => {};
-const render = () => rerender();
+const render = () => { rerender(); cacheState(); };
+
+/* ============================ browser cache ============================
+   The last run and settings this viewer saw are kept in the browser (IndexedDB), so the page draws at once on the
+   next visit and only downloads a run when a newer one exists. The database stays the source of truth; without
+   IndexedDB the page just loads from the database as before. */
+const LC = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => { try { const r = indexedDB.open("network-domain-readiness", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }));
+  const tx = async (mode, fn) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction("kv", mode), r = fn(t.objectStore("kv")); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+  const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r(null), ms))]);
+  return {
+    get: k => within(tx("readonly", st => st.get(k)), 3000).catch(() => null),
+    set: (k, v) => tx("readwrite", st => st.put(v, k)).catch(e => console.warn("cache", e))
+  };
+})();
+const CACHE_STATE = ["config","settings","allow","wl","impact","ignores","approvals","maps","dists","mapVer"];
+let cacheTimer = null, cacheSig = null, cacheReady = false;
+function cacheState(){
+  if (!cacheReady) return;
+  const sig = CACHE_STATE.map(k => S[k]).concat(S.apprV);
+  if (cacheSig && sig.every((v, i) => v === cacheSig[i])) return;
+  cacheSig = sig; clearTimeout(cacheTimer);
+  cacheTimer = setTimeout(() => { const o = {}; for (const k of CACHE_STATE) o[k] = S[k]; LC.set("state", o); }, 2000);
+}
+async function restoreCache(){
+  const [run, st] = await Promise.all([LC.get("run"), LC.get("state")]);
+  if (!S.run && !S.configSeen && st) {
+    for (const k of CACHE_STATE) if (st[k] != null) S[k] = st[k];
+    if (S.config) S.configSeen = true;
+  }
+  if (!S.run && run && run.meta) { Object.assign(S, {run:run.meta, runs:run.runs || [], parts:run.parts || {}, prevMeta:run.prevMeta || null, prevStatus:run.prevStatus || null}); S._crawlIdx = null; S._dom = null; S._comp = null; }
+  cacheReady = true; render();
+}
 
 /* ============================ utils ============================ */
 const nf0 = new Intl.NumberFormat("en-US",{maximumFractionDigits:0});
@@ -447,6 +481,7 @@ function apTooltip(pid, r){
 
 /* ============================ data loading ============================ */
 async function boot(){
+  restoreCache();
   window.addEventListener("hashchange", () => { S.view = location.hash.replace(/^#/,"") || "overview"; render(); });
   S.view = location.hash.replace(/^#/,"") || "overview";
   const use = n => (window.claude && window.claude.use) ? window.claude.use(n).catch(()=>null) : Promise.resolve(null);
@@ -489,6 +524,7 @@ async function loadRun(meta){
     }));
     S.prevStatus = st;
   }
+  LC.set("run", {meta, runs:S.runs, parts, prevMeta:S.prevMeta, prevStatus:S.prevStatus});
   render();
 }
 const apprSubs = {};
@@ -497,11 +533,13 @@ function subscribeApprovals(){
     if (!isUpload(p.approval.mode) || apprSubs[p.id]) continue;
     apprSubs[p.id] = S.db.doc(`approvals/${p.id}`).onSnapshot(async s => {
       const a = s.exists ? Object.assign({}, s.data()) : null;
-      if (a && a.activeVersion) {
-        try { const m = await S.db.doc(`approvals/${p.id}/maps/${a.activeVersion}`).get(); S.maps[p.id] = m.exists ? m.data().map : null; S.dists[p.id] = m.exists ? (m.data().dist || null) : null; } catch { S.maps[p.id] = null; }
+      const had = S.approvals[p.id];
+      if (a && a.activeVersion && S.mapVer[p.id] === a.activeVersion && S.maps[p.id]) a._meta = had && had._meta || null; // cached copy is current
+      else if (a && a.activeVersion) {
+        try { const m = await S.db.doc(`approvals/${p.id}/maps/${a.activeVersion}`).get(); S.maps[p.id] = m.exists ? m.data().map : null; S.dists[p.id] = m.exists ? (m.data().dist || null) : null; S.mapVer[p.id] = m.exists ? a.activeVersion : null; } catch { S.maps[p.id] = null; }
         try { const v = await S.db.doc(`approvals/${p.id}/versions/${a.activeVersion}`).get(); a._meta = v.exists ? v.data() : null; } catch {}
-      } else { delete S.maps[p.id]; delete S.dists[p.id]; }
-      S.approvals[p.id] = a; S._comp = null; render();
+      } else { delete S.maps[p.id]; delete S.dists[p.id]; delete S.mapVer[p.id]; }
+      S.approvals[p.id] = a; S.apprV++; S._comp = null; render();
     }, e => console.warn(e));
   }
 }
@@ -930,6 +968,8 @@ async function refreshApprovals(onlyPid){
 
 /* ============================ allow list adds: impact (actual OVP numbers) and sheet backup ============================ */
 const IMPACT_BEFORE = 7, IMPACT_MAX_DAYS = 180;
+/* The OVP Report API answers 400 to any page over 1,000 rows. */
+const OVP_PAGE = 1000;
 const dayStr = d => d.toISOString().slice(0,10);
 function shiftDay(s, n){ const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return dayStr(d); }
 function dayDiff(a, b){ return Math.round((new Date(b + "T00:00:00Z") - new Date(a + "T00:00:00Z")) / 86400000); }
@@ -953,12 +993,12 @@ async function refreshImpact(onlyPid){
         const names = [...new Set(xs.flatMap(x => [x.domain, "www." + x.domain]))];
         const day = {}; // domain -> date -> [rq, im, rev]
         for (let i = 0; i < names.length; i += 100) {
-          for (let page = 1; page < 20; page++) {
-            const f = {startDate:start + " 00:00:00", endDate:yest + " 23:59:59", timezone:"UTC", adSourceOwner:["Network"], demandPartner:p.demandPartner, domainDetected:names.slice(i, i + 100), pageSize:10000, pageNumber:page};
+          for (let page = 1; page <= 200; page++) {
+            const f = {startDate:start + " 00:00:00", endDate:yest + " 23:59:59", timezone:"UTC", adSourceOwner:["Network"], demandPartner:p.demandPartner, domainDetected:names.slice(i, i + 100), pageSize:OVP_PAGE, pageNumber:page};
             if (p.demandType && p.demandType.length) f.demandType = p.demandType;
-            const rows = reportRows(await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected","date"], metrics:["adRequest","impressions","revenue"], filters:f}}));
+            const rows = reportRows(await call(EXCO_TOOLS, T.report, {product:"ovp", reportType:"demand", body:{dimensions:["domainDetected","date"], metrics:["adRequest","impressions","revenue"], filters:f, sortBy:["domainDetected asc","date asc"]}}));
             for (const r of rows) { const d = norm(r.domainDetected), dt = String(r.date).slice(0,10); const o = (day[d] ||= {}); const v = (o[dt] ||= [0,0,0]); v[0] += r.adRequest || 0; v[1] += r.impressions || 0; v[2] += r.revenue || 0; }
-            if (rows.length < 10000) break;
+            if (rows.length < OVP_PAGE) break;
           }
         }
         const out = {};
@@ -1181,7 +1221,7 @@ function App(){
   const v = S.view;
   let body, title = "Network Domain Readiness", sub = runLine();
   if (S.loadErr && !S.run) body = h(E.EmptyState, {icon:"error", title:"No data yet"}, S.loadErr);
-  else if (!S.runsLoaded || (!S.configSeen && S.db)) body = h(E.Stack, {direction:"row", gap:300, align:"center"}, h(E.Loader, {size:24, label:"Loading"}), Txt("muted", "Loading the latest run"));
+  else if (!(S.run && S.config) && (!S.runsLoaded || (!S.configSeen && S.db))) body = h(E.Stack, {direction:"row", gap:300, align:"center"}, h(E.Loader, {size:24, label:"Loading"}), Txt("muted", "Loading the latest run"));
   else if (!S.config) body = noConfig();
   else if (!S.run) body = noRun();
   else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; if (p) sub = runLine(p.id); body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
