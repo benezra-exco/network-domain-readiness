@@ -17,7 +17,7 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-side .ex-sb{flex:1;border-right:none}
 .ndr-side .ex-sb-foot{display:none}
 .ndr-logo{padding:var(--space-500) var(--space-600) var(--space-300);display:flex;align-items:center;gap:var(--space-250)}
-.ndr-main{flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
+.ndr-main{position:relative;flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
 @media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
 .ndr-mobile-nav{display:none}
 /* SpecList rows: long values wrap under their own column instead of running over the label */
@@ -33,6 +33,8 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-pcard > .ex-card{flex:1}
 .ndr-pcard .ex-kv{display:flex;flex-direction:column;flex:1}
 .ndr-pcard .ex-kv__foot{margin-top:auto}
+/* Same height with or without a tag, so rows line up across cards */
+.ndr-pcard .ex-kv__row:not(.ex-kv__row--band){box-sizing:border-box;min-height:57px;align-items:center}
 @media (max-width:760px){.ndr-mobile-nav{display:block}}
 /* Small dropdown menus (Run options, More, allow-list pick) */
 .ndr-menu{position:relative;display:inline-flex}
@@ -200,7 +202,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, mapVer:{}, apprV:0, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsS:"All statuses", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, edit:null, acctQ:""
 };
@@ -331,6 +333,14 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (!adsOk) fl = monetizing ? "ADSFYI" : "NOADS";
   else if (im === 0) fl = "SNI";
   return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk, mix};
+}
+/* What this partner's numbers are missing in the current run (new partner, failed source). Empty = all there. */
+function dataGaps(p){
+  const c = computed()[p.id], out = []; if (!c) return out;
+  if (!c.hasConn) out.push("OVP connection not read yet");
+  if (!c.lines.length) out.push(`No ads.txt lines found in CrawlEX for ${p.ssps.join(", ")}`);
+  if (!c.hasAppr) out.push(isUpload(p.approval.mode) ? "No approval file" : "Approval sheet not read yet");
+  return out;
 }
 function thresholds(){ const s = S.settings; return {rej:+s.rejectHigh || 1000, hp:+s.highPotential || 500, opt:+s.optMinRequests || 20000}; }
 /* Mirrors opportunity() in pipeline/build_snapshot.py */
@@ -498,17 +508,19 @@ async function boot(){
   db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
   db.doc("config/allowlists").onSnapshot(s => { S.allow = s.exists ? s.data() : null; render(); }, e => console.warn(e));
   db.collection("wl").onSnapshot(snap => { S.wl = snap.docs.map(d => Object.assign({id:d.id}, d.data())); render(); }, e => console.warn(e));
-  db.collection("impact").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.impact = m; render(); }, e => console.warn(e));
+  db.collection("impact").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.impact = m; S.impactLoaded = true; render(); }, e => console.warn(e));
   db.collection("ignores").onSnapshot(snap => { S.ignores = snap.docs.map(d => Object.assign({id:d.id}, d.data())); S.ignoresLoaded = true; render(); }, e => console.warn(e));
   db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
     clearTimeout(timer); S.loadErr = null; S.runsLoaded = true;
     S.runs = snap.docs.map(d => d.data()).filter(r => (r.domainCount || 0) > 0); // skip empty/failed runs
     const latest = S.runs[0];
-    if (latest && (!S.run || S.run.id !== latest.id || (latest.parts||[]).length !== (S.run.parts||[]).length)) await loadRun(latest);
+    if (latest && (!S.run || S.run.id !== latest.id || (!S.running && !S.refreshing && runSig(S.run) !== runSig(latest)))) await loadRun(latest);
     else render();
   }, e => { clearTimeout(timer); S.loadErr = "Couldn't read runs (" + e.code + "). Reload the page to try again."; render(); });
   render();
 }
+/* Changes when a run is updated in place (approvals refresh, run for one partner), not only when a newer run lands. */
+const runSig = r => [r.id, (r.parts||[]).length, ...Object.entries(r.sources||{}).map(([k,v]) => `${k}:${v && v.ok}:${(v && v.refreshedAt) || ""}:${(v && v.stale && v.stale.run) || ""}`).sort(), ...Object.entries(r.partnerRuns||{}).map(([k,v]) => `${k}:${v && v.at}`).sort()].join("|");
 async function loadRun(meta){
   const parts = {};
   await Promise.all((meta.parts||[]).map(async name => {
@@ -639,6 +651,9 @@ async function resolveTools(){
   out.report ||= "reports-builder___get_report"; out.kits ||= "crawlex___kits"; out.lines ||= "crawlex___line_statuses";
   return out;
 }
+/* CrawlEX SSP names are matched in any case ("SmartClip ES" in Settings = "Smartclip ES" in CrawlEX). */
+const sameName = (a, b) => String(a||"").trim().toLowerCase() === String(b||"").trim().toLowerCase();
+function kitLines(kitRows, ssp){ return (kitRows || []).filter(x => sameName(x.ssp, ssp)).map(x => x.line); }
 function windowDates(days){
   const end = new Date(); end.setUTCHours(0,0,0,0); end.setUTCDate(end.getUTCDate() - 1);
   const start = new Date(end); start.setUTCDate(start.getUTCDate() - (days - 1));
@@ -693,7 +708,7 @@ async function keepLastGood(ps, parts, sources){
 /* The per-partner numbers saved with a run (alerts and the weekly digest compare them). */
 function partnerSummary(rows){
   const s = summarize(rows);
-  const sendAdsRev = rows.filter(r => !r.adsOk && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
+  const sendAdsRev = rows.filter(r => !r.adsOk && r.ads !== "?" && (r.rq > 0 || r.im > 0)).reduce((a,r)=>a+r.rev,0);
   return Object.assign({domains:s.domains, adsYes:s.adsYes, approved:s.approved, cn_L:s.L, cn_RS:s.RS, cn_RQ:s.RQ, cn_N:s.N, partnerRevenue:Math.round(s.rev*100)/100, sendAdsRev:Math.round(sendAdsRev*100)/100}, Object.fromEntries(Object.entries(s.fl).filter(([k])=>k).map(([k,v])=>['fl_'+k, v])));
 }
 async function runPipeline(){
@@ -757,13 +772,15 @@ async function runPipeline(){
       sources.ovp_new = {ok:true}; log(`  ${int(newPart.rows.length)} new domains`);
     } catch (e) { sources.ovp_new = {ok:false, msg:mcpMsg(e)}; log(`  New domains failed: ${mcpMsg(e)}`); }
     try { log("Google Sheets: default allow lists"); await readAllowLists(); } catch (e) { log(`  Allow lists failed: ${mcpMsg(e)}`); }
-    const linesBySsp = {}; let sspNames = [], crawlPart = null;
+    const linesBySsp = {}; let sspNames = [], crawlPart = null, kitRows = [];
     try {
       log("CrawlEX: All Kits");
       const k = await call(EXCO_TOOLS, T.kits, {kit:"All Kits"});
-      for (const x of (k.lines||[])) (linesBySsp[x.ssp] ||= []).push(x.line);
+      kitRows = k.lines || [];
+      for (const x of kitRows) (linesBySsp[x.ssp] ||= []).push(x.line);
       sspNames = Object.keys(linesBySsp).sort();
-      const allLines = [...new Set(ps.flatMap(p => p.ssps.flatMap(s => linesBySsp[s]||[])))].slice(0,50);
+      const allLines = [...new Set(ps.flatMap(p => p.ssps.flatMap(s => kitLines(kitRows, s))))];
+      if (!allLines.length) throw new Error("No CrawlEX lines found for any partner");
       const missing = {};
       let n = 0;
       for (let i = 0; i < allLines.length; i += CRAWL_GROUP) {
@@ -786,7 +803,7 @@ async function runPipeline(){
     }
     const id = new Date().toISOString().slice(0,16).replace(/[-:]/g,"") + "-manual-" + Math.random().toString(36).slice(2,6);
     const meta = {id, createdAt:new Date().toISOString(), trigger:"manual", window:w, sources, partners:ps, sspNames,
-      lines:Object.fromEntries(ps.flatMap(p=>p.ssps).map(s=>[s, linesBySsp[s]||[]])), networkRevenue:netRev, domainCount:rows.length, summary:{}, parts:[], by:S.me||null};
+      lines:Object.fromEntries(ps.flatMap(p=>p.ssps).map(s=>[s, kitLines(kitRows, s)])), networkRevenue:netRev, domainCount:rows.length, summary:{}, parts:[], by:S.me||null};
     const parts = {domains:{rows}};
     if (supplyPart) parts.supply = supplyPart;
     if (newPart) parts.newdoms = newPart;
@@ -794,6 +811,9 @@ async function runPipeline(){
     for (const [pid,c] of Object.entries(conn)) parts["conn_"+pid] = {rows:c};
     for (const [pid,a] of Object.entries(apprParts)) parts["appr_"+pid] = a;
     await keepLastGood(ps, parts, sources);
+    /* Older crawl data goes with the lines it was read for, so a line it never checked isn't counted as found. */
+    const cst = sources.crawlex && sources.crawlex.stale;
+    if (cst) { const src = (S.runs || []).find(r => r.id === cst.run) || S.run; meta.lines = Object.fromEntries(ps.flatMap(p=>p.ssps).map(s=>[s, (src && src.lines && src.lines[s]) || []])); }
     const saved = {run:S.run, parts:S.parts}; S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     const comp = computed();
     for (const p of ps) {
@@ -830,7 +850,7 @@ async function runPartner(pid){
     try {
       log("CrawlEX: kit lines");
       const k = await call(EXCO_TOOLS, T.kits, {kit:"All Kits"});
-      for (const s of p.ssps) lines[s] = (k.lines || []).filter(x => x.ssp === s).map(x => x.line);
+      for (const s of p.ssps) lines[s] = kitLines(k.lines, s);
     } catch (e) { log(`  Failed: ${mcpMsg(e)}. Using the run's lines`); }
     const plines = [...new Set(p.ssps.flatMap(s => lines[s] || []))];
     log(`OVP: ${p.name} connection`);
@@ -895,7 +915,7 @@ async function runPartner(pid){
 /* ============================ approvals-only refresh ============================ */
 /* Some partners keep approvals in an .xlsx they own (Rise). The Sheets connector can't open those, so download the file through
    Google Drive and read the tab with SheetJS. Rows come back from column A so column letters match the settings. */
-const isOfficeFile = e => /office file|drive api/i.test(String((e && e.message) || ""));
+const isOfficeFile = e => /office file|drive api|not found or unavailable/i.test(String((e && e.message) || ""));
 function fileBase64(res){
   for (const b of (res && res.content) || []) {
     const s = (b.resource && b.resource.blob) || b.blob || (b.type !== "text" && b.data);
@@ -926,7 +946,7 @@ async function readSheet(p){
   const last = [a.domainCol, a.statusCol || a.domainCol].sort((x,y)=>colIndex(y)-colIndex(x))[0];
   let vals;
   try { const v = await call(GSHEETS, "get_values", {spreadsheetId:a.sheetId, range:`'${a.tab}'!A:${last}`}); vals = (v && v.values) || []; }
-  catch (e) { if (!isOfficeFile(e)) throw e; log("  It's an Excel file in Drive. Reading it through Google Drive"); vals = await readExcelTab(a); }
+  catch (e) { if (!isOfficeFile(e)) throw e; if (S.running) log("  Not a Google Sheet. Reading it as an Excel file through Google Drive"); vals = await readExcelTab(a); }
   const di = colIndex(a.domainCol), si = colIndex(a.statusCol || a.domainCol); const m = {};
   /* Later rows win, except rows that add nothing (empty status, or the sheet's own "Duplicate value" marker). */
   for (const r of vals.slice(1)) {
@@ -1342,6 +1362,8 @@ function OverviewView(){
     OPP_ORDER.forEach(k => { if (OPP[k].sec === "opp") oppTotal += cnt[k]; else optTotal += cnt[k]; });
     const hasCodes = p.approval.mode === "statuscode", mgN = MG_KEYS.reduce((a, k) => a + cnt[k], 0);
     const mgBadge = hasCodes && mgN ? h(E.Tooltip, {text:`Status code issues: ${MG_KEYS.map(k => `${OPP[k].title} ${cnt[k]}`).join(", ")}. Click to open.`}, h("button", {type:"button", className:"ndr-fresh", style:{marginLeft:0}, onClick:()=>openFiltered(p.id, "op", MG_TITLES)}, h(E.Badge, {status:"warning"}, `${int(mgN)} code issues`))) : null;
+    const gaps = dataGaps(p);
+    const gapBadge = gaps.length ? h(E.Tooltip, {text:`${gaps.join(". ")}. Counts are incomplete. Click to open.`}, h("button", {type:"button", className:"ndr-fresh", style:{marginLeft:0}, onClick:()=>go("p-" + p.id)}, h(E.Badge, {status:"warning"}, "Data missing"))) : null;
     const cr = codeRules(p);
     const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : k === "MG_SETUP" ? ` (${cr.setup}%+ of requests)` : k === "MG_ADS" ? ` (${cr.ads}%+ of requests)` : k === "MG_THR" ? ` (${cr.thr}%+ of requests, over $${int(t.hp)})` : k === "MG_IVT" ? ` (${cr.bots}%+ of requests)` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
     const inWl = rows.filter(r => r.opv === "OP_CONN" && wlOf(r.d, p.id)).length;
@@ -1353,7 +1375,7 @@ function OverviewView(){
       h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         h(E.Stack, {direction:"row", gap:300, align:"center"},
           h("div", {style:{flex:"none", width:72}}, h(E.DonutChart, {size:72, thickness:8, legend:false, total:`${pct}%`, totalLabel:" ", label:`${p.name} coverage`, data:[{label:"Gets requests", value:present, color:"var(--action-default)"}, {label:"No requests", value:Math.max(0, rows.length - present), color:"var(--gray-300)"}]})),
-          h(E.Stack, {direction:"column", gap:50}, h(E.Stack, {direction:"row", gap:200, align:"center", wrap:true}, h(E.Text, {variant:"title"}, p.name), mgBadge), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
+          h(E.Stack, {direction:"column", gap:50}, h(E.Stack, {direction:"row", gap:200, align:"center", wrap:true}, h(E.Text, {variant:"title"}, p.name), mgBadge, gapBadge), Txt("muted", `Requests on ${int(present)} of ${int(rows.length)} live domains`))),
         h(E.KeyValueList, {rows:[{band:true, label:"Opportunities", value:""}, ...ks.filter(k => OPP[k].sec === "opp").map(row), {band:true, label:"Optimization", value:""}, ...ks.filter(k => OPP[k].sec === "opt").map(row)],
           footer:{label:"Total revenue", meta:`${netTotal ? (100*rev/netTotal).toFixed(1) : "0.0"}% of network revenue`, value:money(rev), tone:"highlight"}}),
         ign ? h("div", null, h(E.LinkButton, {onClick:()=>go("ignored")}, `${int(ign)} ignored this quarter`)) : null)))};
@@ -1551,7 +1573,9 @@ function PartnerView(p){
   const mgGroup = !opKey && fs.some(isMgFilter);
   const actionCard = ActionCard(p, opKey, rows, selRows, s, label, mgGroup);
   const empty = h(E.EmptyState, {icon:"search", title:"No domains match", action:h(E.LinkButton, {onClick:()=>{ S.filters[p.id] = []; S.search[p.id] = ""; S.accounts = []; render(); }}, "Clear filters")}, "Remove a filter or change the search.");
+  const gaps = dataGaps(p);
   return h(E.Stack, {direction:"column", gap:500},
+    gaps.length ? h(E.Alert, {status:"warning", title:"Some data is missing, so the counts are incomplete", action:c.hasConn && c.lines.length ? "Open Data sources" : "Open Settings", onAction:()=>go(c.hasConn && c.lines.length ? "approvals" : "config")}, `${gaps.join(". ")}. Once it's fixed, use Run for ${p.name} only.`) : null,
     actionCard,
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.search[p.id] || "", onSearch:e => { S.search[p.id] = e && e.target ? e.target.value : String(e||""); render(); },
       defs:partnerDefs(p, c.rows), filters:filtersWithAcct,
@@ -1571,7 +1595,7 @@ function CodeGlossary(p){
   const k = codeRules(p), seen = {};
   for (const v of Object.values(S.dists[p.id] || {})) for (const x of String(v).split(",")) { const c = x.split(":")[0]; if (c && !MG_KNOWN.has(c)) seen[c] = (seen[c] || 0) + 1; }
   const rule = {"Fix setup":`${k.setup}%+`, "Fix ads.txt line":`${k.ads}%+`, "Submit for approval":`${k.url}%+ (15 and 63 together)`, "Check traffic quality":`${k.bots}%+ (17, 18, 62 together)`, "Escalate throttling":`${k.thr}%+ (55 and 64 together), Network revenue over $${int(thresholds().hp)}`, "Rejected":"Any share"};
-  const rows = MG_CODES.map(([c, m, a]) => ({id:c, c, m, a, when:rule[a] || ""}))
+  const rows = MG_CODES.map(([c, m, a0]) => { const a = k.rej.has(c) ? "Rejected" : a0; return {id:c, c, m, a, when:rule[a] || ""}; })
     .concat(Object.entries(seen).sort((a,b)=>b[1]-a[1]).map(([c, n]) => ({id:c, c, m:`Not in Magnite's docs (${n} domain${n === 1 ? "" : "s"}).`, a:"Needs review", when:"Only when it's the top code"})));
   return h(E.Card, {title:`${p.name} status codes`},
     h(E.Table, {rows, density:"compact", caption:"Status codes", columns:[
@@ -1633,7 +1657,7 @@ function SourcesNote(p, c){
   const a = p.approval;
   const rows = [
     {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
-    {label:"Required ads.txt lines", value: c.lines.length ? c.lines.join("  ·  ") : `No CrawlEX lines found for ${p.ssps.join(", ")}`},
+    {label:"Required ads.txt lines", value: c.lines.length ? h(E.Stack, {direction:"column", gap:50}, c.lines.map(l => h("div", {key:l}, l, Txt("muted", crawlIndex().ok ? ` missing on ${int(c.rows.filter(r => visible(r) && crawlIndex().missing[l] && crawlIndex().missing[l].has(r.d)).length)} domains` : "")))) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
     {label:"CrawlEX read", value: staleOf("crawlex") ? `${fmtDate(staleOf("crawlex").from)} (the last read failed, so this is the last good data)` : fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
@@ -1737,10 +1761,10 @@ function AddsView(){
   const all = impactRows();
   const reads = Object.values(S.impact).map(x => x.readAt).sort(), oldest = reads[0], end = Object.values(S.impact).map(x => x.end).sort().pop();
   const stale = all.some(o => !o.read) || !oldest || daysAgo(oldest) >= 1;
-  if (stale && !S._impactAuto && S.mcp && S.canWrite !== false && all.length) { S._impactAuto = true; setTimeout(() => refreshImpact(), 0); }
+  if (stale && S.impactLoaded && !S._impactAuto && S.mcp && S.canWrite !== false && all.length) { S._impactAuto = true; setTimeout(() => refreshImpact(), 0); }
   const pNames = [...new Set(all.map(o => o.partnerName))].sort();
   const q = S.addsQ.toLowerCase();
-  const list = all.filter(o => (S.addsF === "All" || (S.addsF === "Removed") === o.removed) && (S.addsP === "All partners" || o.partnerName === S.addsP) && (!q || o.domain.includes(q) || o.acct.toLowerCase().includes(q)));
+  const list = all.filter(o => (S.addsF === "All" || (S.addsF === "Removed") === o.removed) && (S.addsP === "All partners" || o.partnerName === S.addsP) && (S.addsS === "All statuses" || o.st === S.addsS) && (!q || o.domain.includes(q) || o.acct.toLowerCase().includes(q)));
   const act = list.filter(o => !o.removed && o.read);
   const tot = k => act.reduce((a, o) => a + (o[k] || 0), 0);
   const unsynced = S.wl.filter(x => !x.gs).length, bk = backupSheet();
@@ -1750,12 +1774,15 @@ function AddsView(){
   return h(E.Stack, {direction:"column", gap:500},
     h(E.Grid, {min:170, gap:500},
       h(E.MetricTile, {label:S.addsF === "Removed" ? "Domains removed" : "Domains added", value:int(list.filter(o => S.addsF === "Removed" || !o.removed).length)}),
-      h(E.MetricTile, {label:"Getting requests now", value:int(act.filter(o => o.nRq > 0).length)}),
-      h(E.MetricTile, {label:`Revenue/day now (before: ${money(tot("bRev"))})`, value:money(tot("nRev")), delta: tot("bRev") > 0 ? Math.round((tot("nRev") / tot("bRev") - 1) * 1000) / 10 : undefined}),
-      h(E.MetricTile, {label:"Revenue since added", value:money(tot("sRev"))})),
+      h(E.MetricTile, {label:"Getting requests now", value:act.length ? int(act.filter(o => o.nRq > 0).length) : "--"}),
+      h(E.MetricTile, {label:"No requests yet", value:act.length ? int(act.filter(o => !(o.nRq > 0)).length) : "--"}),
+      h(E.MetricTile, {label:"Revenue/day before", value:act.length ? money(tot("bRev")) : "--"}),
+      h(E.MetricTile, {label:"Revenue/day now", value:act.length ? money(tot("nRev")) : "--", delta: tot("bRev") > 0 ? Math.round((tot("nRev") / tot("bRev") - 1) * 1000) / 10 : undefined}),
+      h(E.MetricTile, {label:"Revenue since added", value:act.length ? money(tot("sRev")) : "--"})),
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.addsQ, onSearch:e => { S.addsQ = e && e.target ? e.target.value : ""; render(); }},
       h(E.SegmentedControl, {items:["Added","Removed","All"], value:S.addsF, onChange:v => { S.addsF = v; render(); }}),
       h(E.Select, {options:["All partners", ...pNames], value:S.addsP, width:200, onChange:v => { S.addsP = v; render(); }}),
+      h(E.Select, {options:["All statuses","Live","Requests, no imps","No requests yet","Not read yet"], value:S.addsS, width:180, onChange:v => { S.addsS = v; render(); }}),
       h(E.Button, {variant:"secondary", size:"sm", icon:"restart", loading:S.impactBusy, disabled:!S.mcp || S.canWrite === false || !all.length, title:"Read OVP again by day for every added domain", onClick:()=>refreshImpact()}, "Refresh numbers"),
       h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!list.length || !S.downloads || typeof XLSX === "undefined", onClick:()=>exportAdds(list)}, "Export (.xlsx)"),
       bk ? h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append marks that aren't in the backup sheet yet", onClick:backupAllAdds}, unsynced ? `Back up ${unsynced} to sheet` : "Backup is up to date") : h(E.LinkButton, {onClick:()=>go("config")}, "Set up the backup sheet"),
@@ -1960,7 +1987,7 @@ function DomainDrawer(){
   const {d, pid} = S.drawer; const comp = computed(); const crawl = crawlIndex();
   const dr = domainRows().find(r => r.d === d);
   const close = () => { S.drawer = null; render(); };
-  if (!dr) return null;
+  if (!dr) return h(E.Drawer, {open:true, title:d, onClose:close, width:760}, h(E.EmptyState, {icon:"info", title:"Not in the latest run"}, `No Network requests for this domain in ${fmtWindow(S.run.window)}, so there's nothing to show per partner.`));
   const order = [pid, ...partners().map(p=>p.id).filter(x=>x!==pid)].filter(id => comp[id]);
   /* One row per partner: ads.txt, approval, traffic, and the action with its one-click step. */
   const rows = order.map(id => {
@@ -1968,7 +1995,7 @@ function DomainDrawer(){
     return r ? {id, p, r, miss:missingLines(id, d), wl:wlOf(d, id)} : null;
   }).filter(Boolean);
   const adsCell = x => {
-    if (!crawl.ok) return h(E.StatusText, {}, "Not checked");
+    if (!crawl.ok || x.r.ads === "?") return h(E.StatusText, {}, "Not checked");
     if (!crawl.crawled.has(d)) return h(E.StatusText, {status:"error"}, "Not crawled");
     if (crawl.error[d]) return h(E.StatusText, {status:"error"}, "Unreadable");
     if (x.miss.length) return h(E.Tooltip, {text:x.miss.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, h(E.StatusText, {status:"error"}, x.miss.length === 1 ? "Missing" : `Missing ${x.miss.length}`)));

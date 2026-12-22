@@ -317,12 +317,19 @@ def main():
     net_rev = round(sum(sum(v for _, v in r[1]) for r in rows), 2)
 
     # 2. Lines per SSP
-    kits = load(os.path.join(R, "kits.json"))
+    kf = os.path.join(R, "kits.json")
+    kits = load(kf) if os.path.exists(kf) else {"lines": []}
     lines_by_ssp = collections.defaultdict(list)
     for x in kits["lines"]:
         lines_by_ssp[x["ssp"]].append(x["line"])
-    for p in partners:
-        p["_lines"] = [l for s in p["ssps"] for l in lines_by_ssp.get(s, [])]
+    # SSP names match in any case ("SmartClip ES" in Settings = "Smartclip ES" in CrawlEX). Mirrors kitLines() in the page.
+    by_lower = collections.defaultdict(list)
+    for s, ls in lines_by_ssp.items():
+        by_lower[s.strip().lower()] += ls
+
+    def kit_lines(ssp):
+        return by_lower.get(str(ssp).strip().lower(), [])
+    run_lines = {s: kit_lines(s) for p in partners for s in p["ssps"]}
 
     # 3. Crawl status (network domains only)
     missing = collections.defaultdict(set)
@@ -351,6 +358,10 @@ def main():
             crawl_ok = True
             crawled, error, invalid = set(doc.get("crawled", [])), dict(doc.get("error", {})), set(doc.get("invalid", []))
             missing = collections.defaultdict(set, {l: set(v) for l, v in (doc.get("missing") or {}).items()})
+            # Older crawl data goes with the lines it was read for, so a line it never checked isn't counted as found.
+            run_lines = {s: (prev_meta.get("lines") or {}).get(s, []) for s in run_lines}
+    for p in partners:
+        p["_lines"] = [l for s in p["ssps"] for l in run_lines[s]]
     crawl = {"ok": crawl_ok, "crawledSet": crawled, "error": error, "invalidSet": invalid, "missingSets": missing}
     part_crawl = {
         "crawled": sorted(crawled),
@@ -414,10 +425,10 @@ def main():
                     if len(r) > di and str(r[di]).strip():
                         d = norm(r[di])
                         v = (str(r[si]).strip() if len(r) > si else "") or ("Rejected" if mode == "gsheet_reject" else "")
-                        vals = p["approval"].get("values")
-                        if d in m and (not v or is_skip(v, vals)):
+                        sv = p["approval"].get("values")
+                        if d in m and (not v or is_skip(v, sv)):
                             continue  # later rows win, unless they add nothing
-                        m[d] = "" if is_skip(v, vals) else v
+                        m[d] = "" if is_skip(v, sv) else v
                 part_appr[p["id"]] = {"map": m, "rows": len(vals) - 1}
                 sources[f"gsheet_{p['id']}"] = {"ok": True}
             else:
@@ -516,7 +527,7 @@ def main():
         "window": {"start": a.start, "end": a.end},
         "sources": sources,
         "partners": clean_partners,
-        "lines": {s: lines_by_ssp.get(s, []) for p in partners for s in p["ssps"]},
+        "lines": run_lines,
         "sspNames": sorted(lines_by_ssp),
         "networkRevenue": net_rev,
         "domainCount": len(rows),

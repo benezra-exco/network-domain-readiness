@@ -41,6 +41,9 @@ def main():
     rev = {d: sum(v for _, v in a) for d, a in doms["rows"]}
     acct = {d: " / ".join(k for k, _ in a) for d, a in doms["rows"]}
     cur, old = statuses(latest), statuses(weekago)
+    # same default view as the page: hide low-volume domains (Network revenue under $10 and fewer than 2,500 player loads)
+    pls = (find(latest, "supply.json") or {}).get("rows")
+    low = {d for d in rev if pls is not None and rev[d] < 10 and (pls.get(d) or 0) < 2500}
     names = {p["id"]: p["name"] for p in meta.get("partners", [])}
     w = meta.get("window", {})
     cmp = "Compared with the run 7 days earlier." if old else "No run from a week earlier yet, so every current flag is listed as new."
@@ -59,9 +62,13 @@ def main():
         return f[4] if len(f) > 4 else ""
     for pid, st in cur.items():
         pv = old.get(pid, {})
-        live = {d: s for d, s in st.items() if (d, pid, op_of(s)) not in ign and (d, pid, "ALL") not in ign}
+        live = {d: s for d, s in st.items() if d not in low and (d, pid, op_of(s)) not in ign and (d, pid, "ALL") not in ign}
         new_op = sorted([d for d, s in live.items() if op_of(s) and op_of(pv.get(d, "")) != op_of(s)], key=lambda d: -rev.get(d, 0))
         md.append(f"## {names.get(pid, pid)}")
+        if old and pid not in old:
+            md.append(f"New partner since the last digest: {len(new_op)} open items. See the page.")
+            md.append("")
+            continue
         md.append(f"**New opportunities and optimization items ({len(new_op)})**" + ("" if new_op else ": none"))
         for d in new_op[:30]:
             md.append(f"- {d} ({acct.get(d, '')}): {OPP.get(op_of(st[d]), op_of(st[d]))}, ${rev.get(d, 0):,.0f} Network revenue")
