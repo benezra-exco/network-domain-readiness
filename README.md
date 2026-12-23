@@ -2,7 +2,7 @@
 
 One view of every domain detected under **Ad Source Owner = Network** on OVP and, for each demand partner:
 
-1. **Ads.txt**: are all of the partner's core lines on the domain (CrawlEX, `All Kits`)
+1. **Ads.txt**: are all of the partner's core lines on the domain (CrawlEX, `All Kits`; core or rebroadcasting comes from the "crawlex data" sheet). Rebroadcasting lines are shown but not required
 2. **Approval**: the partner's domain approval (uploaded file, Google Sheet, reject list, Magnite status-code report, or not required)
 3. **Connection**: is the partner getting ad requests and serving impressions on the domain (OVP demand report)
 4. **Flag**: where these disagree (sending without ads.txt or approval, needs review, ready but not connected)

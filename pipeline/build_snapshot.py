@@ -15,13 +15,16 @@ RAW_DIR must contain (tool results saved as JSON text):
   domains.json           get_report: domainDetected x accountName, revenue (Network)
   conn_<partnerId>.json  get_report per partner: domainDetected, adRequest/impressions/revenue
   kits.json              crawlex kits("All Kits")
+  linetypes_sheet.json   get_values of the "crawlex data" tab (Line, Line type, SSP): which lines are core
+  linetypes.json         optional, the artifact's config/linetypes doc, used when the sheet wasn't read
   miss_*.json            line_statuses pages, all partner lines, status=missing
   any_*.json             line_statuses pages, one line, status=any
   appr_<partnerId>.json  for gsheet partners: get_values result of the approval tab
   active_<partnerId>.json for upload/allowlist partners: the active approval version doc (optional)
 
 OUT_DIR receives: meta.json, part_domains.json, part_conn_<pid>.json,
-part_crawl.json, part_appr_<pid>.json, part_status_<pid>.json, digest.json
+part_crawl.json, part_appr_<pid>.json, part_status_<pid>.json, digest.json,
+and linetypes.json (the new config/linetypes doc) when the sheet was read
 """
 import argparse, collections, fnmatch, glob, json, os, re, sys
 
@@ -151,6 +154,26 @@ def code_action(ads_ok, ap, net, m, k, t):
     if mix_sum(m, "55", "64") >= k["thr"] and net >= t["hp"]:
         return "MG_THR"
     return None
+
+
+def line_key(ssp, line):
+    return str(ssp or "").strip().lower() + "|" + re.sub(r"\s+", "", str(line or "").lower())
+
+
+def parse_line_types(values):
+    """[{k, t}] with t = C (core) or R (rebroadcasting). Mirrors parseLineTypes() in the page."""
+    head = [str(x or "").strip().lower() for x in (values or [[]])[0]]
+    if not all(c in head for c in ("line", "line type", "ssp")):
+        return []
+    i_l, i_t, i_s = head.index("line"), head.index("line type"), head.index("ssp")
+    rows = []
+    for r in values[1:]:
+        r = list(r) + [""] * (len(head) - len(r))
+        t = str(r[i_t] or "").strip().lower()
+        c = "C" if t.startswith("core") else "R" if t.startswith("rebroad") else ""
+        if r[i_l] and r[i_s] and c:
+            rows.append({"k": line_key(r[i_s], r[i_l]), "t": c})
+    return rows if any(x["t"] == "C" for x in rows) else []
 
 
 def compute_status(d, p, crawl, conn, appr_map, dist=None):
@@ -331,6 +354,18 @@ def main():
         return by_lower.get(str(ssp).strip().lower(), [])
     run_lines = {s: kit_lines(s) for p in partners for s in p["ssps"]}
 
+    # Core or rebroadcasting, from the "crawlex data" sheet, else the last copy saved in the artifact
+    line_types, lt_read = [], False
+    sf, cf = os.path.join(R, "linetypes_sheet.json"), os.path.join(R, "linetypes.json")
+    if os.path.exists(sf):
+        line_types = parse_line_types(load(sf).get("values") or [])
+        lt_read = bool(line_types)
+    if not line_types and os.path.exists(cf):
+        line_types = unwrap(load(cf)).get("rows") or []
+    if not line_types:
+        print("WARNING: no line types (core / rebroadcasting) read or saved, so every line counts as core", file=sys.stderr)
+    rebroadcast = {x["k"] for x in line_types if x["t"] == "R"}
+
     # 3. Crawl status (network domains only)
     missing = collections.defaultdict(set)
     for f in sorted(glob.glob(os.path.join(R, "miss_*.json"))):
@@ -361,7 +396,8 @@ def main():
             # Older crawl data goes with the lines it was read for, so a line it never checked isn't counted as found.
             run_lines = {s: (prev_meta.get("lines") or {}).get(s, []) for s in run_lines}
     for p in partners:
-        p["_lines"] = [l for s in p["ssps"] for l in run_lines[s]]
+        # Only core lines decide ads.txt Yes / No. A line without a type counts as core; so does every line of a partner with no core line.
+        p["_lines"] = [l for s in p["ssps"] for l in run_lines[s] if line_key(s, l) not in rebroadcast] or [l for s in p["ssps"] for l in run_lines[s]]
     crawl = {"ok": crawl_ok, "crawledSet": crawled, "error": error, "invalidSet": invalid, "missingSets": missing}
     part_crawl = {
         "crawled": sorted(crawled),
@@ -540,6 +576,8 @@ def main():
             json.dump(obj, f, separators=(",", ":"))
 
     dump("meta.json", meta)
+    if lt_read:
+        dump("linetypes.json", {"rows": line_types, "readAt": meta["createdAt"]})
     dump("part_domains.json", {"rows": rows})
     if part_supply:
         dump("part_supply.json", part_supply)

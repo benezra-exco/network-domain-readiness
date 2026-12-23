@@ -223,7 +223,7 @@ const LC = (() => {
     set: (k, v) => tx("readwrite", st => st.put(v, k)).catch(e => console.warn("cache", e))
   };
 })();
-const CACHE_STATE = ["config","settings","allow","wl","impact","ignores","approvals","maps","dists","mapVer"];
+const CACHE_STATE = ["config","settings","allow","lineTypes","wl","impact","ignores","approvals","maps","dists","mapVer"];
 let cacheTimer = null, cacheSig = null, cacheReady = false;
 function cacheState(){
   if (!cacheReady) return;
@@ -297,6 +297,33 @@ function crawlIndex(){
   return (S._crawlIdx = idx);
 }
 function partnerLines(p){ const L = (S.run && S.run.lines) || {}; return p.ssps.flatMap(s => L[s] || []); }
+/* Core or rebroadcasting, per SSP and line, from the "crawlex data" tab (CrawlEX itself doesn't return the type). Only core lines decide ads.txt Yes / No.
+   Kept in config/linetypes, so a failed read keeps the last good copy. A line without a type counts as core; so does every line of a partner with no core line. */
+const LINE_TYPES = {sheetId:"11Pvyb7RFGTuIeboU9mgj8olmPMvmImPcWsFkF7XOyV0", tab:"crawlex data"};
+const lineKey = (ssp, l) => String(ssp || "").trim().toLowerCase() + "|" + String(l || "").toLowerCase().replace(/\s+/g, "");
+function parseLineTypes(values){
+  const head = ((values || [])[0] || []).map(x => String(x || "").trim().toLowerCase()), iL = head.indexOf("line"), iT = head.indexOf("line type"), iS = head.indexOf("ssp");
+  if (iL < 0 || iT < 0 || iS < 0) throw new Error(`Columns Line, Line type and SSP not found in "${LINE_TYPES.tab}"`);
+  const rows = [];
+  for (const r of values.slice(1)) { const t = String(r[iT] || "").trim().toLowerCase(), c = t.startsWith("core") ? "C" : t.startsWith("rebroad") ? "R" : ""; if (r[iL] && r[iS] && c) rows.push({k:lineKey(r[iS], r[iL]), t:c}); }
+  if (!rows.some(x => x.t === "C")) throw new Error(`No core lines found in "${LINE_TYPES.tab}"`);
+  return rows;
+}
+async function readLineTypes(){
+  const v = await call(GSHEETS, "get_values", {spreadsheetId:LINE_TYPES.sheetId, range:`'${LINE_TYPES.tab}'!A1:H1000`});
+  const doc = {rows:parseLineTypes((v && v.values) || []), readAt:new Date().toISOString()};
+  await S.db.doc("config/linetypes").set(doc);
+  S.lineTypes = doc; return doc;
+}
+function rebroadcastSet(){
+  if (S._ltIdx && S._ltIdx.src === S.lineTypes) return S._ltIdx.set;
+  const set = new Set(((S.lineTypes && S.lineTypes.rows) || []).filter(x => x.t === "R").map(x => x.k));
+  S._ltIdx = {src:S.lineTypes, set}; return set;
+}
+function coreLines(p){
+  const L = (S.run && S.run.lines) || {}, rb = rebroadcastSet(), core = p.ssps.flatMap(s => (L[s] || []).filter(l => !rb.has(lineKey(s, l))));
+  return core.length ? core : partnerLines(p);
+}
 function isSheet(mode){ return mode === "gsheet" || mode === "gsheet_reject"; }
 function isUpload(mode){ return mode === "upload" || mode === "allowlist" || mode === "statuscode"; }
 function partnerApprovalMap(p){
@@ -430,7 +457,8 @@ async function markAllowList(p, rows, added){
   } catch (e) { writeErr(e); return; }
   if (backupSheet()) backupAdds(docs).catch(e => toast(`Marked, but the backup sheet wasn't updated (${mcpMsg(e)}). Use Back up on Added to allow list.`, "error"));
 }
-function missingLines(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.lines.filter(l => cr.missing[l] && cr.missing[l].has(d)) : []; }
+function missingLines(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.core.filter(l => cr.missing[l] && cr.missing[l].has(d)) : []; }
+function missingRebroadcast(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.lines.filter(l => !c.core.includes(l) && cr.missing[l] && cr.missing[l].has(d)) : []; }
 function isLow(net, pl){ const s = S.settings; return net < (+s.lowRevenue || 10) && (pl || 0) < (+s.lowPlayerLoads || 2500); }
 function visible(r){ return accountMatch(r) && !(S.hideLow && S.parts.supply && r.low); }
 function domainRows(){
@@ -445,15 +473,15 @@ function domainRows(){
   return rows;
 }
 function computed(){
-  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads, S.settings.rejectHigh, S.settings.highPotential, S.settings.optMinRequests]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(","), Object.keys(S.dists).filter(k => S.dists[k]).join(",")].join("§");
+  const key = [S.run && S.run.id, JSON.stringify(S.config), JSON.stringify([S.settings.exclude, S.settings.lowRevenue, S.settings.lowPlayerLoads, S.settings.rejectHigh, S.settings.highPotential, S.settings.optMinRequests]), Object.values(S.approvals).map(a=>a && a.activeVersion).join(","), Object.keys(S.maps).join(","), Object.keys(S.dists).filter(k => S.dists[k]).join(","), (S.lineTypes && S.lineTypes.readAt) || ""].join("§");
   if (S._comp && S._comp.key === key) return S._comp.out;
   const crawl = crawlIndex(), doms = domainRows(), out = {}, t = thresholds();
   for (const p of partners()) {
     const conn = (S.parts["conn_"+p.id] || {}).rows;
-    const lines = partnerLines(p), amap = partnerApprovalMap(p);
+    const lines = partnerLines(p), core = coreLines(p), amap = partnerApprovalMap(p);
     out[p.id] = {
-      p, lines, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
-      rows: doms.map((r, i) => { const o = Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, lines)); o.op = opportunity(o, t, p); o.opv = o.op; return o; })
+      p, lines, core, hasConn: !!conn, hasAppr: p.approval.mode === "not_required" || !!amap,
+      rows: doms.map((r, i) => { const o = Object.assign({id:r.d, i, d:r.d, acct:r.acct, accts:r.accts, net:r.net, pl:r.pl, low:r.low}, computeStatus(r.d, p, crawl, conn||{}, amap, core)); o.op = opportunity(o, t, p); o.opv = o.op; return o; })
     };
   }
   S._comp = {key, out};
@@ -507,6 +535,7 @@ async function boot(){
   db.doc("config/partners").onSnapshot(s => { S.config = s.exists ? s.data() : null; S.configSeen = true; subscribeApprovals(); render(); }, e => console.warn(e));
   db.doc("config/settings").onSnapshot(s => { S.settings = Object.assign({...DEFAULT_SETTINGS}, s.exists ? s.data() : {}); render(); }, e => console.warn(e));
   db.doc("config/allowlists").onSnapshot(s => { S.allow = s.exists ? s.data() : null; render(); }, e => console.warn(e));
+  db.doc("config/linetypes").onSnapshot(s => { S.lineTypes = s.exists ? s.data() : null; render(); }, e => console.warn(e));
   db.collection("wl").onSnapshot(snap => { S.wl = snap.docs.map(d => Object.assign({id:d.id}, d.data())); render(); }, e => console.warn(e));
   db.collection("impact").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.impact = m; S.impactLoaded = true; render(); }, e => console.warn(e));
   db.collection("ignores").onSnapshot(snap => { S.ignores = snap.docs.map(d => Object.assign({id:d.id}, d.data())); S.ignoresLoaded = true; render(); }, e => console.warn(e));
@@ -771,6 +800,7 @@ async function runPipeline(){
       newPart = {window:n30, prevWindow:p30, rows:fresh.map(([d,o]) => [d, o.req, Math.round(o.rev*100)/100, [...o.acc.entries()].sort((a,b)=>b[1]-a[1]).map(([k,v])=>[k, Math.round(v*100)/100]), first[d] || ""]).sort((a,b) => b[2]-a[2])};
       sources.ovp_new = {ok:true}; log(`  ${int(newPart.rows.length)} new domains`);
     } catch (e) { sources.ovp_new = {ok:false, msg:mcpMsg(e)}; log(`  New domains failed: ${mcpMsg(e)}`); }
+    try { log("Google Sheets: core and rebroadcasting lines"); await readLineTypes(); } catch (e) { log(`  Line types failed: ${mcpMsg(e)}. Using the last ones read`); }
     try { log("Google Sheets: default allow lists"); await readAllowLists(); } catch (e) { log(`  Allow lists failed: ${mcpMsg(e)}`); }
     const linesBySsp = {}; let sspNames = [], crawlPart = null, kitRows = [];
     try {
@@ -885,6 +915,7 @@ async function runPartner(pid){
       try { const part = await readSheet(p); for (const x of sibs) { parts["appr_"+x.id] = part; sources["gsheet_"+x.id] = {ok:true, refreshedAt:part.readAt}; } ok.push("approvals"); }
       catch (e) { failed.push(`Sheet: ${mcpMsg(e)}`); log(`  Failed: ${mcpMsg(e)}`); }
     }
+    try { log("Google Sheets: core and rebroadcasting lines"); await readLineTypes(); } catch (e) { log(`  Line types failed: ${mcpMsg(e)}. Using the last ones read`); }
     try { log("Google Sheets: allow lists"); await readAllowLists(); } catch (e) { log(`  Allow lists failed: ${mcpMsg(e)}`); }
     if (!Object.keys(parts).length) throw new Error("Nothing could be read, so nothing changed");
     /* Recompute this partner (and partners sharing its sheet) on the updated data, then save. */
@@ -1166,10 +1197,10 @@ function IgnoreModal(){
 /* ============================ export ============================ */
 async function exportRows(p, rows, label){
   if (!S.downloads || typeof XLSX === "undefined") return;
-  const aoa = [["Domain","Account","Opportunity","Owner","Missing ads.txt line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
-  for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, o ? o.title : (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? ""]); }
+  const aoa = [["Domain","Account","Opportunity","Owner","Missing core ads.txt line(s)","Missing rebroadcasting line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
+  for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, o ? o.title : (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), missingRebroadcast(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? ""]); }
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13}];
+  ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13}];
   XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Partner",p.name],["Filters",label||"None"],["Rows",rows.length],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt]]), "Filters");
   await saveFile(`${safeName(p.name)}_${safeName(label||"all")}_${S.run.window.end}.xlsx`, new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"})), rows.length);
@@ -1207,7 +1238,7 @@ async function exportXlsx(){
     XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   }
   const src = [["Item","Value"],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt + " (" + S.run.trigger + ")"],["Account filter",S.accounts.join(", ")||"All"],["Report","OVP demand, Ad Source Owner = Network, domainDetected"]];
-  for (const p of partners()) { src.push([p.name+" report", "demandPartner = " + p.demandPartner.join(", ") + (p.demandType&&p.demandType.length ? "; demandType = " + p.demandType.join(", ") : "")]); src.push([p.name+" lines", comp[p.id].lines.join(" | ")]); src.push([p.name+" approval", sourceText(p)]); }
+  for (const p of partners()) { src.push([p.name+" report", "demandPartner = " + p.demandPartner.join(", ") + (p.demandType&&p.demandType.length ? "; demandType = " + p.demandType.join(", ") : "")]); src.push([p.name+" core lines", comp[p.id].core.join(" | ")]); { const rb = comp[p.id].lines.filter(l => !comp[p.id].core.includes(l)); if (rb.length) src.push([p.name+" rebroadcasting lines", rb.join(" | ")]); } src.push([p.name+" approval", sourceText(p)]); }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(src), "Data Sources");
   const data = XLSX.write(wb, {bookType:"xlsx", type:"array"});
   try { const r = await S.downloads.save({filename:`Network_Domains_AdsTxt_Approvals_${S.run.window.end}.xlsx`, data:new Uint8Array(data)}); if (r && r.status === "saved") toast("Exported"); }
@@ -1507,9 +1538,9 @@ function ChangeLog(comp){
 /* ---------- partner tab ---------- */
 /* Filter by a single ads.txt line, for partners with more than one required line. Short names (seller domain + ID) unless two lines share one. */
 function lineLabels(pid){
-  const L = (computed()[pid] || {lines:[]}).lines, short = l => l.split(",").slice(0, 2).map(x => x.trim()).join(" ");
+  const c = computed()[pid] || {lines:[], core:[]}, L = c.lines, mixed = c.core.length < L.length, short = l => l.split(",").slice(0, 2).map(x => x.trim()).join(" ");
   const all = L.map(short);
-  return L.map((l, i) => ({line:l, label: all.filter(x => x === all[i]).length > 1 ? l : all[i]}));
+  return L.map((l, i) => ({line:l, core:c.core.includes(l), label:(all.filter(x => x === all[i]).length > 1 ? l : all[i]) + (mixed ? (c.core.includes(l) ? " (core)" : " (rebroadcasting)") : "")}));
 }
 const isLineFilter = f => f.key === "hasl" || f.key === "missl";
 /* Domains whose ads.txt wasn't crawled or couldn't be read are in neither list: nothing is known about their lines. */
@@ -1553,7 +1584,7 @@ function PartnerView(p){
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
     {key:"acct", label:"Account", sortable:true, maxWidth:240},
     {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : "")},
-    {key:"miss", label:"Missing ads.txt line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
+    {key:"miss", label:"Missing ads.txt line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).concat(fs.some(f => isLineFilter(f) && f.value && f.value.length) ? missingRebroadcast(p.id, r.d) : []).join(" · ") || status(ADS, r.ads))},
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
     {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
@@ -1671,10 +1702,13 @@ function ActionCard(p, k, rows, selRows, s, label, mgGroup){
 }
 function SourcesNote(p, c){
   const a = p.approval;
+  const lineList = core => h(E.Stack, {direction:"column", gap:50}, lineLabels(p.id).filter(x => x.core === core).map(({line, label}) => { const cr = crawlIndex(), n = c.rows.filter(r => visible(r) && cr.missing[line] && cr.missing[line].has(r.d)).length;
+    return h("div", {key:line}, line, " ", !cr.ok ? "" : n && c.lines.length > 1 ? h(E.LinkButton, {onClick:()=>{ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; openFiltered(p.id, "missl", [label]); }}, `missing on ${int(n)} domains`) : Txt("muted", `missing on ${int(n)} domains`)); }));
   const rows = [
     {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
-    {label:"Required ads.txt lines", value: c.lines.length ? h(E.Stack, {direction:"column", gap:50}, lineLabels(p.id).map(({line, label}) => { const cr = crawlIndex(), n = c.rows.filter(r => visible(r) && cr.missing[line] && cr.missing[line].has(r.d)).length;
-      return h("div", {key:line}, line, " ", !cr.ok ? "" : n && c.lines.length > 1 ? h(E.LinkButton, {onClick:()=>{ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; openFiltered(p.id, "missl", [label]); }}, `missing on ${int(n)} domains`) : Txt("muted", `missing on ${int(n)} domains`)); })) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
+    {label:"Core ads.txt lines (all needed for Yes)", value: c.lines.length ? lineList(true) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
+    ...(c.core.length < c.lines.length ? [{label:"Rebroadcasting lines (not needed for Yes)", value:lineList(false)}] : []),
+    {label:"Line types", value: S.lineTypes ? h(React.Fragment, null, h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${LINE_TYPES.sheetId}`}, `${LINE_TYPES.tab} (Line type)`), Txt("muted", ` read ${fmtDate(S.lineTypes.readAt)}`)) : "Not read yet, so every line counts as core. Run now reads them."},
     {label:"CrawlEX read", value: staleOf("crawlex") ? `${fmtDate(staleOf("crawlex").from)} (the last read failed, so this is the last good data)` : fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
@@ -1964,7 +1998,7 @@ function ConfigView(){
     field(p, "Display name", "name"),
     field(p, "OVP demandPartner", "demandPartner", "Exactly as OVP names it. If OVP has more than one name for this partner, add them all, separated by commas (e.g. Smart Adserver, Equativ). Their numbers are added together."),
     field(p, "OVP demandType", "demandType", "Leave empty for any type"),
-    field(p, "CrawlEX SSPs", "ssps", "Comma separated. Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
+    field(p, "CrawlEX SSPs", "ssps", "Comma separated. Every core line of these SSPs is required; rebroadcasting lines aren't" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
     field(p, "Allow list name", "allowListName", `Partner name in column A of the Approval Logins sheet. Leave empty to use "${ALLOW_DEFAULT_NAME[p.id] || p.name}".`, false, ALLOW_DEFAULT_NAME[p.id] || p.name),
     (() => { const fromSheet = partnerAllow(Object.assign({}, p, {allowListIds:[]})).map(x => x.label && x.label !== String(x.id) && !/^allow list/i.test(x.label) ? `${x.label} ${x.id}` : String(x.id)).join(", ");
       return field(p, "Allow list IDs (override)", "allowListIds", "Comma separated; a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the IDs from the Approval Logins sheet, shown in gray.", false, fromSheet ? fromSheet + " (from sheet)" : "None found in the sheet"); })(),
@@ -2014,14 +2048,15 @@ function DomainDrawer(){
   /* One row per partner: ads.txt, approval, traffic, and the action with its one-click step. */
   const rows = order.map(id => {
     const c = comp[id], p = c.p, r = oppRows(id).find(x => x.d === d);
-    return r ? {id, p, r, miss:missingLines(id, d), wl:wlOf(d, id)} : null;
+    return r ? {id, p, r, miss:missingLines(id, d), missRb:missingRebroadcast(id, d), wl:wlOf(d, id)} : null;
   }).filter(Boolean);
   const adsCell = x => {
     if (!crawl.ok || x.r.ads === "?") return h(E.StatusText, {}, "Not checked");
     if (!crawl.crawled.has(d)) return h(E.StatusText, {status:"error"}, "Not crawled");
     if (crawl.error[d]) return h(E.StatusText, {status:"error"}, "Unreadable");
     if (x.miss.length) return h(E.Tooltip, {text:x.miss.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, h(E.StatusText, {status:"error"}, x.miss.length === 1 ? "Missing" : `Missing ${x.miss.length}`)));
-    return h(E.StatusText, {status:crawl.invalid.has(d) ? "warning" : "success"}, crawl.invalid.has(d) ? "Found (invalid)" : "Found");
+    const found = h(E.StatusText, {status:crawl.invalid.has(d) ? "warning" : "success"}, crawl.invalid.has(d) ? "Found (invalid)" : "Found");
+    return x.missRb.length ? h(E.Tooltip, {text:"Core lines found. Rebroadcasting lines missing (not required): " + x.missRb.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, found)) : found;
   };
   const step = x => {
     const k = x.r.opv, lists = partnerAllow(x.p);
