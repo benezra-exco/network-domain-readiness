@@ -212,7 +212,7 @@ const FL = {
 const ACTIONS = [
   {code:"RNC", title:"Ready, not connected", what:"Ads.txt and approval are in place but no requests. Connect the partner on these domains.", tone:"warning"},
   {code:"DISC", title:"Not approved, not monetizing", what:"Sending traffic without approval and earning nothing. Disconnect.", tone:"error"},
-  {code:"NOADS", title:"No ads.txt, not monetizing", what:"Sending traffic, the core line is missing and nothing serves. Get the line added or pause.", tone:"error"},
+  {code:"NOADS", title:"No ads.txt, not monetizing", what:"Sending traffic, a mandatory line is missing and nothing serves. Get the line added or pause.", tone:"error"},
   {code:"SNI", title:"Sending, no imps", what:"Ready and sending requests but no impressions. Check responses and the setup with the partner.", tone:"warning"},
   {code:"RV", title:"Needs review", what:"Partner status code needs a person (e.g. Magnite 15, 54). See the code on hover.", tone:"warning"},
   {code:"KEEP", title:"Not approved, monetizing", what:"FYI: no approval on file but it earns. Keep live and chase the approval.", tone:"info"},
@@ -223,12 +223,12 @@ const AP_OK = new Set(["A","NR","NRJ","NCD"]);
    title = the action (a verb), short = what the item is, in a few words (the hover). */
 const oppHelp = k => OPP[k].short;
 const OPP = {
-  OP_ADS:{title:"Add ads.txt line", short:"Partner not sending and its ads.txt line is missing. Only approved or not submitted domains; rejected and pending ones are left out.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team"},
-  OP_APPR:{title:"Submit for approval", short:"Ads.txt line is in, but the domain was never submitted.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
-  OP_CONN:{title:"Connect", short:"Ads.txt line in and approved, but no requests.", sec:"opp", tag:"Quick fix", tone:"warning", owner:""},
+  OP_ADS:{title:"Add ads.txt line", short:"Partner not sending and a mandatory ads.txt line is missing. Only approved or not submitted domains; rejected and pending ones are left out.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team"},
+  OP_APPR:{title:"Submit for approval", short:"Mandatory ads.txt lines are in, but the domain was never submitted.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
+  OP_CONN:{title:"Connect", short:"Mandatory ads.txt lines in and approved, but no requests.", sec:"opp", tag:"Quick fix", tone:"warning", owner:""},
   OP_REJ:{title:"Ask for manual approval", short:"Rejected by the partner, high Network revenue.", sec:"opp", tag:"", tone:"", owner:"Demand Manager"},
   OP_HP:{title:"Escalate 0 imps", short:"High Network revenue, sending, 0 impressions.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
-  OPT_ADS:{title:"Remove: no ads.txt", short:"Sending requests, 0 impressions, no ads.txt line. After removing, send to Shiran for the line.", sec:"opt", tag:"Fix", tone:"error", owner:""},
+  OPT_ADS:{title:"Remove: no ads.txt", short:"Sending requests, 0 impressions, a mandatory ads.txt line is missing. After removing, send to Shiran for the line.", sec:"opt", tag:"Fix", tone:"error", owner:""},
   OPT_APPR:{title:"Remove: not approved", short:"Sending requests, 0 impressions, not approved.", sec:"opt", tag:"Fix", tone:"error", owner:""},
   MG_SETUP:{title:"Fix setup", short:"Code 16 on many requests: no setup for these IDs. Check the IDs, reconnect.", sec:"opp", tag:"Fix", tone:"error", owner:"", mode:"statuscode"},
   MG_ADS:{title:"Fix ads.txt line", short:"Code 54: rejected by ads.txt, though the line is found. Check the seller ID.", sec:"opp", tag:"Fix", tone:"error", owner:"Demand team", mode:"statuscode"},
@@ -251,7 +251,7 @@ const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","MG_SETUP","MG_
 /* ============================ state ============================ */
 const S = {
   db:null, mcp:null, user:null, downloads:null, me:null, meName:"", canWrite:null,
-  runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevMeta:null,
+  runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevCrawl:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, mapVer:{}, apprV:0, versions:{},
   view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsS:"All statuses", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
@@ -291,7 +291,7 @@ async function restoreCache(){
     for (const k of CACHE_STATE) if (st[k] != null) S[k] = st[k];
     if (S.config) S.configSeen = true;
   }
-  if (!S.run && run && run.meta) { Object.assign(S, {run:run.meta, runs:run.runs || [], parts:run.parts || {}, prevMeta:run.prevMeta || null, prevStatus:run.prevStatus || null}); S._crawlIdx = null; S._dom = null; S._comp = null; }
+  if (!S.run && run && run.meta) { Object.assign(S, {run:run.meta, runs:run.runs || [], parts:run.parts || {}, prevMeta:run.prevMeta || null, prevStatus:run.prevStatus || null, prevCrawl:run.prevCrawl || null}); S._crawlIdx = null; S._dom = null; S._comp = null; }
   cacheReady = true; render();
 }
 
@@ -370,13 +370,13 @@ async function saveParts(runId, parts){
 function crawlIndex(){
   if (S._crawlIdx && S._crawlIdx.run === S.run) return S._crawlIdx;
   const c = S.parts.crawl, ok = !!(c && S.run && S.run.sources && S.run.sources.crawlex && S.run.sources.crawlex.ok);
-  const idx = {run:S.run, ok, crawled:new Set(c?c.crawled:[]), error:c?c.error||{}:{}, invalid:new Set(c?c.invalid:[]), missing:{}};
-  if (c) for (const [l,ds] of Object.entries(c.missing||{})) idx.missing[l] = new Set(ds);
-  return (S._crawlIdx = idx);
+  return (S._crawlIdx = Object.assign({run:S.run, ok}, crawlSets(c)));
 }
+function crawlSets(c){ return {crawled:new Set(c?c.crawled:[]), error:c?c.error||{}:{}, invalid:new Set(c?c.invalid:[]), missing:Object.fromEntries(Object.entries((c && c.missing) || {}).map(([l, ds]) => [l, new Set(ds)]))}; }
 function partnerLines(p){ const L = (S.run && S.run.lines) || {}; return p.ssps.flatMap(s => L[s] || []); }
 /* Core or rebroadcasting, per SSP and line, from the "crawlex data" tab (CrawlEX itself doesn't return the type). Only core lines decide ads.txt Yes / No.
-   Kept in config/linetypes, so a failed read keeps the last good copy. A line without a type counts as core; so does every line of a partner with no core line. */
+   Kept in config/linetypes, so a failed read keeps the last good copy. A line without a type counts as mandatory (core) and is
+   flagged; a rebroadcasting line never decides anything, so a partner with only rebroadcasting lines shows "Not checked". */
 const LINE_TYPES = {sheetId:"11Pvyb7RFGTuIeboU9mgj8olmPMvmImPcWsFkF7XOyV0", tab:"crawlex data"};
 const lineKey = (ssp, l) => String(ssp || "").trim().toLowerCase() + "|" + String(l || "").toLowerCase().replace(/\s+/g, "");
 function parseLineTypes(values){
@@ -398,9 +398,14 @@ function rebroadcastSet(){
   const set = new Set(((S.lineTypes && S.lineTypes.rows) || []).filter(x => x.t === "R").map(x => x.k));
   S._ltIdx = {src:S.lineTypes, set}; return set;
 }
-function coreLines(p){
-  const L = (S.run && S.run.lines) || {}, rb = rebroadcastSet(), core = p.ssps.flatMap(s => (L[s] || []).filter(l => !rb.has(lineKey(s, l))));
-  return core.length ? core : partnerLines(p);
+function coreLines(p, run = S.run){
+  const L = (run && run.lines) || {}, rb = rebroadcastSet();
+  return p.ssps.flatMap(s => (L[s] || []).filter(l => !rb.has(lineKey(s, l))));
+}
+function untypedLines(p){
+  if (!S.lineTypes) return [];
+  const L = (S.run && S.run.lines) || {}, known = new Set((S.lineTypes.rows || []).map(x => x.k));
+  return p.ssps.flatMap(s => (L[s] || []).filter(l => !known.has(lineKey(s, l))));
 }
 function isSheet(mode){ return mode === "gsheet" || mode === "gsheet_reject"; }
 function isUpload(mode){ return mode === "upload" || mode === "allowlist" || mode === "statuscode"; }
@@ -410,14 +415,16 @@ function partnerApprovalMap(p){
   if (isUpload(mode)) return S.maps[p.id] || null;
   return null;
 }
+/* lines = the partner's mandatory (core) lines. */
+function adsStatus(d, crawl, lines){
+  if (!crawl.ok || !lines.length) return "?";
+  if (!crawl.crawled.has(d)) return "NC";
+  if (crawl.error[d]) return "NU";
+  if (lines.some(l => crawl.missing[l] && crawl.missing[l].has(d))) return "N";
+  return crawl.invalid.has(d) ? "YI" : "Y";
+}
 function computeStatus(d, p, crawl, conn, amap, lines){
-  let ads;
-  if (!crawl.ok || !lines.length) ads = "?";
-  else if (!crawl.crawled.has(d)) ads = "NC";
-  else if (crawl.error[d]) ads = "NU";
-  else if (lines.some(l => crawl.missing[l] && crawl.missing[l].has(d))) ads = "N";
-  else if (crawl.invalid.has(d)) ads = "YI";
-  else ads = "Y";
+  const ads = adsStatus(d, crawl, lines);
   const mode = p.approval.mode;
   let ap, apRaw = "", mix = null;
   const v = amap ? amap[d] : undefined;
@@ -444,6 +451,8 @@ function dataGaps(p){
   const c = computed()[p.id], out = []; if (!c) return out;
   if (!c.hasConn) out.push("OVP connection not read yet");
   if (!c.lines.length) out.push(`No ads.txt lines found in CrawlEX for ${p.ssps.join(", ")}`);
+  else if (!c.core.length) out.push(`No mandatory line for ${p.ssps.join(", ")}: every line is typed Rebroadcasting in the "${LINE_TYPES.tab}" sheet`);
+  const nt = untypedLines(p); if (nt.length) out.push(`No line type in the "${LINE_TYPES.tab}" sheet, so counted as mandatory: ${nt.join(" · ")}`);
   if (!c.hasAppr) out.push(isUpload(p.approval.mode) ? "No approval file" : "Approval sheet not read yet");
   return out;
 }
@@ -636,15 +645,16 @@ async function loadRun(meta){
   }));
   S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
   const prev = S.runs.find(r => r.id !== meta.id && r.createdAt < meta.createdAt);
-  S.prevMeta = prev || null; S.prevStatus = null;
+  S.prevMeta = prev || null; S.prevStatus = null; S.prevCrawl = null;
   if (prev) {
     const st = {};
     await Promise.all((prev.parts||[]).filter(n => n.startsWith("status_")).map(async n => {
       try { const s = await S.db.doc(`runs/${prev.id}/parts/${n}`).get(); if (s.exists) st[n.slice(7)] = s.data().status; } catch {}
     }));
+    try { if ((prev.parts||[]).includes("crawl")) S.prevCrawl = await readPart(prev.id, "crawl"); } catch (e) { console.warn("previous crawl", e); }
     S.prevStatus = st;
   }
-  LC.set("run", {meta, runs:S.runs, parts, prevMeta:S.prevMeta, prevStatus:S.prevStatus});
+  LC.set("run", {meta, runs:S.runs, parts, prevMeta:S.prevMeta, prevStatus:S.prevStatus, prevCrawl:S.prevCrawl});
   render();
 }
 const apprSubs = {};
@@ -1325,7 +1335,7 @@ function IgnoreModal(){
 /* ============================ export ============================ */
 async function exportRows(p, rows, label){
   if (!S.downloads || typeof XLSX === "undefined") return;
-  const aoa = [["Domain","Account","Opportunity","Owner","Missing core ads.txt line(s)","Missing rebroadcasting line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
+  const aoa = [["Domain","Account","Opportunity","Owner","Missing mandatory ads.txt line(s)","Missing rebroadcasting line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
   for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, o ? o.title : (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), missingRebroadcast(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? ""]); }
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13}];
@@ -1349,7 +1359,7 @@ function copyDomains(rows){
 function filterLabel(pid){
   const parts = [];
   if (S.accounts.length) parts.push(S.accounts.join(" + "));
-  for (const f of (S.filters[pid] || [])) if (f.value && f.value.length) parts.push(((f.operator||"").startsWith("None") ? "Not " : "") + (f.key === "hasl" ? "Has " : f.key === "missl" ? "Missing " : "") + f.value.join(" or "));
+  for (const f of (S.filters[pid] || [])) if (f.value && f.value.length) parts.push(((f.operator||"").startsWith("None") ? "Not " : "") + (isLineFilter(f) ? (LINE_FILTERS[f.key].miss ? "Missing " : "Has ") + (LINE_FILTERS[f.key].core ? "" : "rebroadcasting ") : "") + f.value.join(" or "));
   if (S.search[pid]) parts.push(`"${S.search[pid]}"`);
   return parts.join(", ");
 }
@@ -1366,7 +1376,7 @@ async function exportXlsx(){
     XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   }
   const src = [["Item","Value"],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt + " (" + S.run.trigger + ")"],["Account filter",S.accounts.join(", ")||"All"],["Report","OVP demand, Ad Source Owner = Network, domainDetected"]];
-  for (const p of partners()) { src.push([p.name+" report", "demandPartner = " + p.demandPartner.join(", ") + (p.demandType&&p.demandType.length ? "; demandType = " + p.demandType.join(", ") : "")]); src.push([p.name+" core lines", comp[p.id].core.join(" | ")]); { const rb = comp[p.id].lines.filter(l => !comp[p.id].core.includes(l)); if (rb.length) src.push([p.name+" rebroadcasting lines", rb.join(" | ")]); } src.push([p.name+" approval", sourceText(p)]); }
+  for (const p of partners()) { src.push([p.name+" report", "demandPartner = " + p.demandPartner.join(", ") + (p.demandType&&p.demandType.length ? "; demandType = " + p.demandType.join(", ") : "")]); src.push([p.name+" mandatory lines", comp[p.id].core.join(" | ")]); { const rb = comp[p.id].lines.filter(l => !comp[p.id].core.includes(l)); if (rb.length) src.push([p.name+" rebroadcasting lines", rb.join(" | ")]); } src.push([p.name+" approval", sourceText(p)]); }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(src), "Data Sources");
   const data = XLSX.write(wb, {bookType:"xlsx", type:"array"});
   try { const r = await S.downloads.save({filename:`Network_Domains_AdsTxt_Approvals_${S.run.window.end}.xlsx`, data:new Uint8Array(data)}); if (r && r.status === "saved") toast("Exported"); }
@@ -1657,24 +1667,26 @@ function accountList(){
 function ChangeLog(comp){
   if (!S.prevMeta) return h(E.Card, {title:"Change log"}, Txt("muted", "The change log starts after the next run. It compares each run with the one before it."));
   if (!S.prevStatus) return h(E.Card, {title:"Change log"}, h(E.Loader, {size:24, label:"Loading the previous run"}));
+  /* The previous run's ads.txt result is worked out again with the current mandatory lines: a run saved under other line types would show false changes. */
+  const pcr = S.prevCrawl ? Object.assign({ok:true}, crawlSets(S.prevCrawl)) : null;
   const blocks = partners().map(p => {
-    const prev = S.prevStatus[p.id];
+    const prev = S.prevStatus[p.id], pcore = coreLines(p, S.prevMeta);
     if (!prev) return h(E.CollapsibleCard, {key:p.id, title:p.name, value:"Not in the previous run"});
     const ch = [];
     for (const r of comp[p.id].rows) {
       if (!visible(r)) continue;
       const pv = prev[r.d]; if (!pv) continue;
-      const [pa,,pc,pf] = pv.split("|");
+      const [pa0,,pc,pf] = pv.split("|"), pa = pcr ? adsStatus(r.d, pcr, pcore) : pa0;
       if (r.fl && r.fl !== pf && ["RNC","DISC","NOADS","SNI","RV"].includes(r.fl)) ch.push([r, "New action", FL[r.fl][0], FL[r.fl][1]]);
       const okNow = r.ads==="Y"||r.ads==="YI", okPrev = pa==="Y"||pa==="YI";
-      if (okPrev && !okNow && r.ads !== "?") ch.push([r, "Lost a core line", ADS[r.ads][0], "error"]);
-      if (!okPrev && okNow && pa !== "?") ch.push([r, "Line added", "Line found", "success"]);
+      if (okPrev && !okNow && r.ads !== "?") ch.push([r, "Lost a mandatory line", ADS[r.ads][0], "error"]);
+      if (!okPrev && okNow && pa !== "?") ch.push([r, "Mandatory lines in", "Lines found", "success"]);
       if (pc === "N" && r.cn !== "N") ch.push([r, "Newly connected", CN[r.cn][0], "success"]);
       if (pc !== "N" && r.cn === "N") ch.push([r, "Disconnected", "No requests", "warning"]);
     }
     const cnt = k => ch.filter(x => x[1] === k).length;
-    const summary = `${cnt("New action")} new actions · ${cnt("Lost a core line")} lost a line · ${cnt("Newly connected")} connected · ${cnt("Disconnected")} disconnected`;
-    return h(E.CollapsibleCard, {key:p.id, title:p.name, value:summary, defaultOpen: cnt("New action") + cnt("Lost a core line") > 0},
+    const summary = `${cnt("New action")} new actions · ${cnt("Lost a mandatory line")} lost a line · ${cnt("Newly connected")} connected · ${cnt("Disconnected")} disconnected`;
+    return h(E.CollapsibleCard, {key:p.id, title:p.name, value:summary, defaultOpen: cnt("New action") + cnt("Lost a mandatory line") > 0},
       ch.length ? h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:ch.sort((a,b)=>b[0].net-a[0].net).slice(0,200).map(([r,k,t,st], i) => ({id:i, d:r.d, acct:r.acct, k, t, st, net:r.net})),
         onRowClick: row => { S.drawer = {d:row.d, pid:p.id}; render(); },
         columns:[{key:"d", label:"Domain"}, {key:"acct", label:"Account", maxWidth:220}, {key:"k", label:"Change"}, {key:"t", label:"Now", render:r => h(E.StatusText, {status:r.st||undefined}, r.t)}, {key:"net", label:"Network revenue", numeric:true, render:r => money(r.net)}]})
@@ -1687,28 +1699,33 @@ function ChangeLog(comp){
 }
 
 /* ---------- partner tab ---------- */
-/* Filter by a single ads.txt line, for partners with more than one required line. Short names (seller domain + ID) unless two lines share one. */
+/* Filter by a single ads.txt line, for partners with more than one line. Short names (seller domain + ID) unless two lines share one. */
 function lineLabels(pid){
-  const c = computed()[pid] || {lines:[], core:[]}, L = c.lines, mixed = c.core.length < L.length, short = l => l.split(",").slice(0, 2).map(x => x.trim()).join(" ");
+  const c = computed()[pid] || {lines:[], core:[]}, L = c.lines, short = l => l.split(",").slice(0, 2).map(x => x.trim()).join(" ");
   const all = L.map(short);
-  return L.map((l, i) => ({line:l, core:c.core.includes(l), label:(all.filter(x => x === all[i]).length > 1 ? l : all[i]) + (mixed ? (c.core.includes(l) ? " (core)" : " (rebroadcasting)") : "")}));
+  return L.map((l, i) => ({line:l, core:c.core.includes(l), label:all.filter(x => x === all[i]).length > 1 ? l : all[i]}));
 }
-const isLineFilter = f => f.key === "hasl" || f.key === "missl";
+/* "Missing mandatory line" is what makes ads.txt "No"; rebroadcasting lines have filters of their own and never count as missing ads.txt. */
+const LINE_FILTERS = {hasl:{core:true, miss:false}, missl:{core:true, miss:true}, hasr:{core:false, miss:false}, missr:{core:false, miss:true}};
+const isLineFilter = f => !!LINE_FILTERS[f.key];
+const lineFilterOn = (fs, core) => fs.some(f => isLineFilter(f) && LINE_FILTERS[f.key].core === core && f.value && f.value.length);
 /* Domains whose ads.txt wasn't crawled or couldn't be read are in neither list: nothing is known about their lines. */
 function passLine(r, f, pid){
   if (r.ads !== "Y" && r.ads !== "YI" && r.ads !== "N") return false;
-  const cr = crawlIndex(), hit = lineLabels(pid).some(x => f.value.includes(x.label) && !!(cr.missing[x.line] && cr.missing[x.line].has(r.d)) === (f.key === "missl"));
+  const cr = crawlIndex(), k = LINE_FILTERS[f.key], hit = lineLabels(pid).some(x => x.core === k.core && f.value.includes(x.label) && !!(cr.missing[x.line] && cr.missing[x.line].has(r.d)) === k.miss);
   return (f.operator || "").startsWith("None") ? !hit : hit;
 }
 function partnerDefs(p, rows){
-  const ll = lineLabels(p.id).map(x => x.label);
+  const ll = lineLabels(p.id), ml = ll.filter(x => x.core).map(x => x.label), rl = ll.filter(x => !x.core).map(x => x.label);
+  const lineDef = (key, label, plural, options) => ({key, label, plural, icon:"status", type:"list", options});
   const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
   return [
     {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
     {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...oppFor(p).map(k => OPP[k].title), "No opportunity", "Ignored"]},
     {key:"wl", label:"Allow list", plural:"Allow list states", icon:"status", type:"list", options:["Marked as added", "Not marked"]},
     {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
-    ...(ll.length > 1 ? [{key:"hasl", label:"Has ads.txt line", plural:"Ads.txt lines", icon:"status", type:"list", options:ll}, {key:"missl", label:"Missing ads.txt line", plural:"Ads.txt lines", icon:"status", type:"list", options:ll}] : []),
+    ...(ll.length > 1 && ml.length ? [lineDef("missl", "Missing mandatory line", "Mandatory lines", ml), lineDef("hasl", "Has mandatory line", "Mandatory lines", ml)] : []),
+    ...(rl.length ? [lineDef("missr", "Missing rebroadcasting line", "Rebroadcasting lines", rl), lineDef("hasr", "Has rebroadcasting line", "Rebroadcasting lines", rl)] : []),
     {key:"ap", label:"Approval", plural:"Approval statuses", icon:"status", type:"list", options:present(AP, "ap")},
     ...(S.legacy ? [{key:"cn", label:"Connection", plural:"Connection statuses", icon:"status", type:"list", options:present(CN, "cn")},
       {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}] : [])
@@ -1734,8 +1751,9 @@ function PartnerView(p){
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
     {key:"acct", label:"Account", sortable:true, maxWidth:240},
-    {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : "")},
-    {key:"miss", label:"Missing ads.txt line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).concat(fs.some(f => isLineFilter(f) && f.value && f.value.length) ? missingRebroadcast(p.id, r.d) : []).join(" · ") || status(ADS, r.ads))},
+    {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : r.ads === "N" ? "Mandatory line missing: " + missingLines(p.id, r.d).join(" · ") : "")},
+    {key:"miss", label:"Missing mandatory line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
+    {key:"missrb", label:"Missing rebroadcasting line", maxWidth:360, render:r => r.group ? "" : (missingRebroadcast(p.id, r.d).join(" · ") || "--")},
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
     {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
@@ -1751,7 +1769,7 @@ function PartnerView(p){
   cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
   const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
   const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
-  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]).filter(k => !(k === "miss" && fs.some(f => isLineFilter(f) && f.value && f.value.length)));
+  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]).concat(lineFilterOn(fs, false) ? [] : ["missrb"]).filter(k => !(k === "miss" && lineFilterOn(fs, true)));
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -1854,12 +1872,12 @@ function ActionCard(p, k, rows, selRows, s, label, mgGroup){
 function SourcesNote(p, c){
   const a = p.approval;
   const lineList = core => h(E.Stack, {direction:"column", gap:50}, lineLabels(p.id).filter(x => x.core === core).map(({line, label}) => { const cr = crawlIndex(), n = c.rows.filter(r => visible(r) && cr.missing[line] && cr.missing[line].has(r.d)).length;
-    return h("div", {key:line}, line, " ", !cr.ok ? "" : n && c.lines.length > 1 ? h(E.LinkButton, {onClick:()=>{ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; openFiltered(p.id, "missl", [label]); }}, `missing on ${int(n)} domains`) : Txt("muted", `missing on ${int(n)} domains`)); }));
+    return h("div", {key:line}, line, " ", !cr.ok ? "" : n && c.lines.length > 1 ? h(E.LinkButton, {onClick:()=>{ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; openFiltered(p.id, core ? "missl" : "missr", [label]); }}, `missing on ${int(n)} domains`) : Txt("muted", `missing on ${int(n)} domains`)); }));
   const rows = [
     {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
-    {label:"Core ads.txt lines (all needed for Yes)", value: c.lines.length ? lineList(true) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
-    ...(c.core.length < c.lines.length ? [{label:"Rebroadcasting lines (not needed for Yes)", value:lineList(false)}] : []),
-    {label:"Line types", value: S.lineTypes ? h(React.Fragment, null, h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${LINE_TYPES.sheetId}`}, `${LINE_TYPES.tab} (Line type)`), Txt("muted", ` read ${fmtDate(S.lineTypes.readAt)}`)) : "Not read yet, so every line counts as core. Run now reads them."},
+    {label:"Mandatory ads.txt lines (all needed for Yes)", value: c.core.length ? lineList(true) : c.lines.length ? "None. Every line of this partner is typed Rebroadcasting, so its ads.txt isn't checked." : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
+    ...(c.core.length < c.lines.length ? [{label:"Rebroadcasting lines (never count as missing ads.txt)", value:lineList(false)}] : []),
+    {label:"Line types", value: S.lineTypes ? h(React.Fragment, null, h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${LINE_TYPES.sheetId}`}, `${LINE_TYPES.tab} (Line type)`), Txt("muted", ` read ${fmtDate(S.lineTypes.readAt)}`)) : "Not read yet, so every line counts as mandatory. Run now reads them."},
     {label:"CrawlEX read", value: staleOf("crawlex") ? `${fmtDate(staleOf("crawlex").from)} (the last read failed, so this is the last good data)` : fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
@@ -2092,7 +2110,7 @@ function runSources(){
     {name:"OVP reports", icon:"analytics", at:r.createdAt, status:bad.length ? "error" : old.length ? "warning" : "success", label:bad.length ? `${bad.length} failed` : old.length ? `${old.length} on old data` : `${ovp.length} reports read`,
       tip:[...bad.map(([k,v]) => `${srcName(k)}: ${v.msg || "failed"}`), ...old.map(([k,v]) => `${srcName(k)}: ${staleText(v)}`)].join("; ") || `Reports for ${fmtWindow(r.window)}`},
     {name:"CrawlEX", icon:"globe", at:(cx && cx.refreshedAt) || r.createdAt, status:cx && cx.ok ? (cx.stale ? "warning" : "success") : "error", label:cx && cx.ok ? (cx.stale ? "Old data" : "Up to date") : "Read failed", tip:cx && cx.ok ? (cx.stale ? staleText(cx) : "Ads.txt line statuses") : ((cx && cx.msg) || "Not read")},
-    {name:"Ads.txt line types", icon:"document", href:sheetUrl(LINE_TYPES.sheetId), at:lt && lt.readAt, status:lt ? "success" : "warning", label:lt ? `${int(lt.rows.length)} lines` : "Not read yet", tip:"Core or rebroadcasting"},
+    {name:"Ads.txt line types", icon:"document", href:sheetUrl(LINE_TYPES.sheetId), at:lt && lt.readAt, status:lt ? "success" : "warning", label:lt ? `${int(lt.rows.length)} lines` : "Not read yet", tip:"Mandatory or rebroadcasting"},
     {name:"Allow lists", icon:"checkbox", at:al && al.readAt, status:al ? "success" : "warning", label:al ? "Up to date" : "Not read yet", tip:"Allow list IDs per partner"}];
 }
 function SourceCard(x){
@@ -2206,7 +2224,7 @@ function PartnerDrawer(){
         field("Name in OVP", "demandPartner", "Exactly as in the OVP report. More than one name? Separate them with commas and their numbers are added together.", {ph:"e.g. Smart Adserver, Equativ"}),
         field("Demand type in OVP (optional)", "demandType", "Leave empty for all types.", {ph:"e.g. Prebid"})),
       group("Ads.txt", "Which CrawlEX lines this partner needs.",
-        field("CrawlEX SSPs", "ssps", unknown.length ? `CrawlEX has no SSP called ${unknown.join(", ")}. Check the name.` : "All core lines of these SSPs are needed. Rebroadcasting lines aren't.", {ph:"e.g. Smart US"}),
+        field("CrawlEX SSPs", "ssps", unknown.length ? `CrawlEX has no SSP called ${unknown.join(", ")}. Check the name.` : "Only their mandatory (core) lines are needed. Rebroadcasting lines aren't.", {ph:"e.g. Smart US"}),
         sugg.length ? h("div", {key:"sg", className:"ndr-chips"}, sugg.slice(0, 10).map(n => h("button", {key:n, type:"button", className:"ndr-chip", disabled:ro, onClick:()=>pick(n)}, n)), sugg.length > 10 ? Txt("muted", `+${sugg.length - 10} more, type to search`) : null) : null),
       group("Approval", "Where this partner's approved and rejected domains come from.",
         h(E.Select, {key:"mode", label:"Approval source", options:Object.values(MODES), value:MODES[a.mode], disabled:ro, onChange:l => { p.approval = Object.assign({}, a, {mode:Object.keys(MODES).find(k => MODES[k] === l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }}),
@@ -2288,7 +2306,7 @@ function DomainDrawer(){
     if (crawl.error[d]) return h(E.StatusText, {status:"error"}, "Unreadable");
     if (x.miss.length) return h(E.Tooltip, {text:x.miss.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, h(E.StatusText, {status:"error"}, x.miss.length === 1 ? "Missing" : `Missing ${x.miss.length}`)));
     const found = h(E.StatusText, {status:crawl.invalid.has(d) ? "warning" : "success"}, crawl.invalid.has(d) ? "Found (invalid)" : "Found");
-    return x.missRb.length ? h(E.Tooltip, {text:"Core lines found. Rebroadcasting lines missing (not required): " + x.missRb.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, found)) : found;
+    return x.missRb.length ? h(E.Tooltip, {text:"Mandatory lines found. Rebroadcasting lines missing (not required): " + x.missRb.join(" · ")}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, found)) : found;
   };
   const step = x => {
     const k = x.r.opv, lists = partnerAllow(x.p);

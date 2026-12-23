@@ -429,8 +429,11 @@ def main():
             # Older crawl data goes with the lines it was read for, so a line it never checked isn't counted as found.
             run_lines = {s: (prev_meta.get("lines") or {}).get(s, []) for s in run_lines}
     for p in partners:
-        # Only core lines decide ads.txt Yes / No. A line without a type counts as core; so does every line of a partner with no core line.
-        p["_lines"] = [l for s in p["ssps"] for l in run_lines[s] if line_key(s, l) not in rebroadcast] or [l for s in p["ssps"] for l in run_lines[s]]
+        # Only mandatory (core) lines decide ads.txt Yes / No. A line without a type counts as mandatory. A rebroadcasting line never decides
+        # anything, so a partner with only rebroadcasting lines is "not checked".
+        p["_lines"] = [l for s in p["ssps"] for l in run_lines[s] if line_key(s, l) not in rebroadcast]
+        if not p["_lines"] and any(run_lines[s] for s in p["ssps"]):
+            print(f"WARNING: {p['name']}: every line is typed rebroadcasting, so its ads.txt isn't checked", file=sys.stderr)
     crawl = {"ok": crawl_ok, "crawledSet": crawled, "error": error, "invalidSet": invalid, "missingSets": missing}
     part_crawl = {
         "crawled": sorted(crawled),
