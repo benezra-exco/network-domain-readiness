@@ -1190,7 +1190,7 @@ function copyDomains(rows){
 function filterLabel(pid){
   const parts = [];
   if (S.accounts.length) parts.push(S.accounts.join(" + "));
-  for (const f of (S.filters[pid] || [])) if (f.value && f.value.length) parts.push(((f.operator||"").startsWith("None") ? "not " : "") + f.value.join(" or "));
+  for (const f of (S.filters[pid] || [])) if (f.value && f.value.length) parts.push(((f.operator||"").startsWith("None") ? "Not " : "") + (f.key === "hasl" ? "Has " : f.key === "missl" ? "Missing " : "") + f.value.join(" or "));
   if (S.search[pid]) parts.push(`"${S.search[pid]}"`);
   return parts.join(", ");
 }
@@ -1505,22 +1505,38 @@ function ChangeLog(comp){
 }
 
 /* ---------- partner tab ---------- */
+/* Filter by a single ads.txt line, for partners with more than one required line. Short names (seller domain + ID) unless two lines share one. */
+function lineLabels(pid){
+  const L = (computed()[pid] || {lines:[]}).lines, short = l => l.split(",").slice(0, 2).map(x => x.trim()).join(" ");
+  const all = L.map(short);
+  return L.map((l, i) => ({line:l, label: all.filter(x => x === all[i]).length > 1 ? l : all[i]}));
+}
+const isLineFilter = f => f.key === "hasl" || f.key === "missl";
+/* Domains whose ads.txt wasn't crawled or couldn't be read are in neither list: nothing is known about their lines. */
+function passLine(r, f, pid){
+  if (r.ads !== "Y" && r.ads !== "YI" && r.ads !== "N") return false;
+  const cr = crawlIndex(), hit = lineLabels(pid).some(x => f.value.includes(x.label) && !!(cr.missing[x.line] && cr.missing[x.line].has(r.d)) === (f.key === "missl"));
+  return (f.operator || "").startsWith("None") ? !hit : hit;
+}
 function partnerDefs(p, rows){
+  const ll = lineLabels(p.id).map(x => x.label);
   const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
   return [
     {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
     {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...oppFor(p).map(k => OPP[k].title), "No opportunity", "Ignored"]},
     {key:"wl", label:"Allow list", plural:"Allow list states", icon:"status", type:"list", options:["Marked as added", "Not marked"]},
     {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
+    ...(ll.length > 1 ? [{key:"hasl", label:"Has ads.txt line", plural:"Ads.txt lines", icon:"status", type:"list", options:ll}, {key:"missl", label:"Missing ads.txt line", plural:"Ads.txt lines", icon:"status", type:"list", options:ll}] : []),
     {key:"ap", label:"Approval", plural:"Approval statuses", icon:"status", type:"list", options:present(AP, "ap")},
     ...(S.legacy ? [{key:"cn", label:"Connection", plural:"Connection statuses", icon:"status", type:"list", options:present(CN, "cn")},
       {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}] : [])
   ];
 }
 function labelOf(key, r){ return key === "wl" ? (r.wl ? "Marked as added" : "Not marked") : key === "op" ? (r.ign ? "Ignored" : r.opv ? OPP[r.opv].title : "No opportunity") : key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
-function passFilters(r, fs, q){
+function passFilters(r, fs, q, pid){
   for (const f of fs) {
     if (f.key === "account" || !f.value || !f.value.length) continue;
+    if (isLineFilter(f)) { if (!passLine(r, f, pid)) return false; continue; }
     const hit = f.value.includes(labelOf(f.key, r));
     if ((f.operator || "").startsWith("None") ? hit : !hit) return false;
   }
@@ -1531,7 +1547,7 @@ function PartnerView(p){
   const comp = computed(); const c = comp[p.id];
   const fs = S.filters[p.id] || [];
   const filtersWithAcct = (S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : []).concat(fs.filter(f => f.key !== "account"));
-  let rows = oppRows(p.id).map(r => { const m = wlOf(r.d, p.id); return m ? Object.assign({}, r, {wl:m}) : r; }).filter(r => visible(r) && passFilters(r, fs, S.search[p.id]));
+  let rows = oppRows(p.id).map(r => { const m = wlOf(r.d, p.id); return m ? Object.assign({}, r, {wl:m}) : r; }).filter(r => visible(r) && passFilters(r, fs, S.search[p.id], p.id));
   const s = summarize(rows);
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
@@ -1553,7 +1569,7 @@ function PartnerView(p){
   cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
   const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
   const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
-  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]);
+  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]).filter(k => !(k === "miss" && fs.some(f => isLineFilter(f) && f.value && f.value.length)));
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -1657,7 +1673,8 @@ function SourcesNote(p, c){
   const a = p.approval;
   const rows = [
     {label:"Report", value:`OVP demand, Ad Source Owner = Network, demandPartner = ${p.demandPartner.join(", ")}${p.demandType && p.demandType.length ? ", demandType = " + p.demandType.join(", ") : ""}, ${fmtWindow(S.run.window)}`},
-    {label:"Required ads.txt lines", value: c.lines.length ? h(E.Stack, {direction:"column", gap:50}, c.lines.map(l => h("div", {key:l}, l, Txt("muted", crawlIndex().ok ? ` missing on ${int(c.rows.filter(r => visible(r) && crawlIndex().missing[l] && crawlIndex().missing[l].has(r.d)).length)} domains` : "")))) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
+    {label:"Required ads.txt lines", value: c.lines.length ? h(E.Stack, {direction:"column", gap:50}, lineLabels(p.id).map(({line, label}) => { const cr = crawlIndex(), n = c.rows.filter(r => visible(r) && cr.missing[line] && cr.missing[line].has(r.d)).length;
+      return h("div", {key:line}, line, " ", !cr.ok ? "" : n && c.lines.length > 1 ? h(E.LinkButton, {onClick:()=>{ const m = document.querySelector(".ndr-main"); if (m) m.scrollTop = 0; openFiltered(p.id, "missl", [label]); }}, `missing on ${int(n)} domains`) : Txt("muted", `missing on ${int(n)} domains`)); })) : `No CrawlEX lines found for ${p.ssps.join(", ")}. Check the CrawlEX SSP name in Settings.`},
     {label:"CrawlEX read", value: staleOf("crawlex") ? `${fmtDate(staleOf("crawlex").from)} (the last read failed, so this is the last good data)` : fmtDate(S.run.createdAt)},
     {label:"Approval source", value: isSheet(a.mode) ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${encodeURIComponent(a.sheetId)}`}, `${a.tab} (column ${a.domainCol}${a.mode === "gsheet" ? ", status " + a.statusCol : ""})`) : sourceText(p)}
   ];
