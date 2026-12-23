@@ -1935,14 +1935,19 @@ function ConfigView(){
   const ed = S.edit || (S.edit = JSON.parse(JSON.stringify(partners())));
   const modeLabels = Object.values(MODES), modeOf = l => Object.keys(MODES).find(k => MODES[k] === l);
   const list = v => String(v||"").split(",").map(s=>s.trim()).filter(Boolean);
-  const field = (p, label, key, hint, sub, placeholder) => h(E.SettingRow, {label, hint}, h(E.TextField, {placeholder, value: Array.isArray(sub ? p.approval[key] : p[key]) ? (sub ? p.approval[key] : p[key]).join(", ") : ((sub ? p.approval[key] : p[key]) || ""), width:320,
-    onChange:e => { const v = e.target.value; const arr = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes","allowListIds"].includes(key); if (sub) p.approval[key] = arr ? list(v) : v; else p[key] = arr ? list(v) : v; render(); }}));
+  const LIST_KEYS = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes","allowListIds"];
+  /* List fields keep the raw text while it is typed (S._vd): rebuilding it from the parsed list drops a comma or space as soon as it is typed. */
+  const field = (p, label, key, hint, sub, placeholder) => {
+    const obj = sub ? p.approval : p, arr = LIST_KEYS.includes(key), dk = p.id+"|field|"+key, cur = obj[key];
+    return h(E.SettingRow, {label, hint}, h(E.TextField, {placeholder, value: (arr ? (S._vd || {})[dk] : null) ?? (Array.isArray(cur) ? cur.join(", ") : (cur || "")), width:320,
+      onChange:e => { const v = e.target.value; if (arr) (S._vd || (S._vd = {}))[dk] = v; (sub ? p.approval : p)[key] = arr ? list(v) : v; render(); }}));
+  };
   const sspNames = (S.run && S.run.sspNames) || [];
   const groups = ed.map((p, i) => h(E.SettingsGroup, {key:p.id, title:p.name || "New partner", description:`Id: ${p.id}`, aside:h(E.Button, {variant:"ghost", size:"sm", icon:"delete", onClick:()=>{ ed.splice(i,1); render(); }}, "Remove")},
     field(p, "Display name", "name"),
-    field(p, "OVP demandPartner", "demandPartner", "Comma separated, exactly as OVP names them (e.g. Indexexchange, Media.Net, Smart Adserver)"),
+    field(p, "OVP demandPartner", "demandPartner", "Exactly as OVP names it. If OVP has more than one name for this partner, add them all, separated by commas (e.g. Smart Adserver, Equativ). Their numbers are added together."),
     field(p, "OVP demandType", "demandType", "Leave empty for any type"),
-    field(p, "CrawlEX SSPs", "ssps", "Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
+    field(p, "CrawlEX SSPs", "ssps", "Comma separated. Every line of these SSPs in All Kits is required" + (sspNames.length ? ". Available: " + sspNames.join(", ") : "")),
     field(p, "Allow list name", "allowListName", `Partner name in column A of the Approval Logins sheet. Leave empty to use "${ALLOW_DEFAULT_NAME[p.id] || p.name}".`, false, ALLOW_DEFAULT_NAME[p.id] || p.name),
     (() => { const fromSheet = partnerAllow(Object.assign({}, p, {allowListIds:[]})).map(x => x.label && x.label !== String(x.id) && !/^allow list/i.test(x.label) ? `${x.label} ${x.id}` : String(x.id)).join(", ");
       return field(p, "Allow list IDs (override)", "allowListIds", "Comma separated; a label before an ID is kept (e.g. Prebid WL 6501225). Leave empty to use the IDs from the Approval Logins sheet, shown in gray.", false, fromSheet ? fromSheet + " (from sheet)" : "None found in the sheet"); })(),
