@@ -14,11 +14,11 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 /* Lighter frame than the product AppShell: logo + left nav (no top bar, account switcher, user menu or Admin Tools). */
 .ndr-layout{display:flex;height:100%}
 .ndr-side{display:flex;flex-direction:column;flex:none;background:var(--navigation-surface);border-right:var(--border-width-s) solid var(--navigation-border)}
-.ndr-side .ex-sb{flex:1;border-right:none}
+.ndr-side .ex-sb{flex:1;min-height:0;border-right:none}
 .ndr-side .ex-sb-foot{display:none}
 .ndr-logo{padding:var(--space-500) var(--space-600) var(--space-300);display:flex;align-items:center;gap:var(--space-250)}
 .ndr-main{position:relative;flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
-@media (max-width:"min(760px, 100%)"px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
+@media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
 .ndr-mobile-nav{display:none}
 /* SpecList rows: long values wrap under their own column instead of running over the label */
 .ex-spec__row{padding-block:var(--space-200)}
@@ -35,7 +35,7 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-pcard .ex-kv__foot{margin-top:auto}
 /* Same height with or without a tag, so rows line up across cards */
 .ndr-pcard .ex-kv__row:not(.ex-kv__row--band){box-sizing:border-box;min-height:57px;align-items:center}
-@media (max-width:"min(760px, 100%)"px){.ndr-mobile-nav{display:block}}
+@media (max-width:760px){.ndr-mobile-nav{display:block}}
 /* Overview partner card and data source card: header, facts strip, body, footer. Fixed row heights keep cards aligned. */
 .ndr-tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--space-500)}
 .ndr-tiles .ex-metric{min-height:0}
@@ -240,12 +240,8 @@ const oppFor = p => OPP_ORDER.filter(k => !OPP[k].mode || OPP[k].mode === p.appr
 const MG_KEYS = ["MG_SETUP","MG_ADS","MG_THR","MG_IVT"];
 const MG_TITLES = MG_KEYS.map(k => OPP[k].title);
 const isMgFilter = f => f && f.key === "op" && f.value && f.value.length === MG_KEYS.length && MG_TITLES.every(t => f.value.includes(t)) && !(f.operator||"").startsWith("None");
-/* Which table columns each action list hides (the rest stay). Not-sending lists drop requests/imps/revenue (always 0). */
-const OPP_HIDE = {
-  OP_ADS:["ads","rq","im","rev","opv"], OP_APPR:["ads","ap","rq","im","rev","opv","miss"], OP_CONN:["ads","ap","rq","im","rev","opv","miss"],
-  OP_REJ:["ads","rq","im","rev","opv","miss"], OP_HP:["ads","ap","opv","miss"], OPT_ADS:["ads","opv"], OPT_APPR:["ads","opv","miss"],
-  MG_SETUP:["ads","opv","miss"], MG_ADS:["opv","miss"], MG_THR:["ads","ap","opv","miss"], MG_IVT:["ads","ap","opv","miss"]
-};
+/* Every list shows the same columns in the same order (domain, account, opportunity, ads.txt, approval, metrics). These lists add columns of their own at the end. */
+const OPP_EXTRA = {OP_ADS:["miss"], OP_CONN:["wlc"], OPT_ADS:["miss","wlc"], OPT_APPR:["wlc"]};
 const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","MG_SETUP","MG_ADS","MG_THR","MG_IVT","OPT_ADS","OPT_APPR"];
 
 /* ============================ state ============================ */
@@ -1751,9 +1747,8 @@ function PartnerView(p){
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
     {key:"acct", label:"Account", sortable:true, maxWidth:240},
+    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)).padStart(2, "0") : r.ign ? "98" : "99", render:r => r.group ? r.opTxt : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"},
     {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : r.ads === "N" ? "Mandatory line missing: " + missingLines(p.id, r.d).join(" · ") : "")},
-    {key:"miss", label:"Missing mandatory line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
-    {key:"missrb", label:"Missing rebroadcasting line", maxWidth:360, render:r => r.group ? "" : (missingRebroadcast(p.id, r.d).join(" · ") || "--")},
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
     {key:"rq", label:"Ad requests", numeric:true, sortable:true, render:r => int(r.rq)},
@@ -1762,14 +1757,20 @@ function PartnerView(p){
     {key:"rev", label:"Partner revenue", numeric:true, sortable:true, render:r => money(r.rev)},
     {key:"net", label:"Network revenue", numeric:true, sortable:true, render:r => money(r.net)},
     {key:"pl", label:"Player loads", numeric:true, sortable:true, sortValue:r => r.pl || 0, render:r => r.pl == null ? "--" : int(r.pl)},
-    {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")},
-    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)).padStart(2, "0") : r.ign ? "98" : "99", render:r => r.group ? "" : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"}
+    {key:"fl", label:"Action (old)", sortable:true, sortValue:r => r.fl ? String(ACTIONS.findIndex(a => a.code === r.fl)) : "9", render:r => r.group ? r.flTxt : (r.fl ? status(FL, r.fl, r.fl === "DISC" || r.fl === "KEEP" ? (r.adsOk ? "" : "Also missing the ads.txt line") : "") : "--")}
   ];
+  cols.push(
+    {key:"miss", label:"Missing mandatory line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
+    {key:"missrb", label:"Missing rebroadcasting line", maxWidth:360, render:r => r.group ? "" : (missingRebroadcast(p.id, r.d).join(" · ") || "--")});
   cols.push({key:"mix", label:"Status codes", maxWidth:260, sortable:true, sortValue:r => r.mix ? mixSum(r.mix, "55", "64") : -1, render:r => r.group || !r.mix ? (r.group ? "" : "--") : h(E.Tooltip, {text:Object.entries(r.mix).sort((a,b)=>b[1]-a[1]).map(([c,v]) => `${c} (${v}%): ${(MG_CODES.find(x => x[0] === c) || [0, "Not in Magnite's docs"])[1]}`).join("  ·  ")}, h("span", {tabIndex:0, style:{cursor:"help"}}, Object.entries(r.mix).filter(([,v]) => v >= 0.5).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([c,v]) => `${c} ${Math.round(v)}%`).join(" · ")))});
   cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
   const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
   const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
-  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(opKey0 ? OPP_HIDE[opKey0] : ["miss"]).concat(opKey0 === "OP_CONN" || opKey0 === "OPT_ADS" || opKey0 === "OPT_APPR" ? [] : ["wlc"]).concat(p.approval.mode === "statuscode" ? [] : ["mix"]).concat(lineFilterOn(fs, false) ? [] : ["missrb"]).filter(k => !(k === "miss" && lineFilterOn(fs, true)));
+  const extra = new Set((opKey0 && OPP_EXTRA[opKey0]) || []);
+  if (lineFilterOn(fs, true)) extra.add("miss");
+  if (lineFilterOn(fs, false)) extra.add("missrb");
+  if (p.approval.mode === "statuscode") extra.add("mix");
+  const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(["miss", "missrb", "mix", "wlc"].filter(k => !extra.has(k)));
   let tableRows = rows;
   if (S.groupBy) {
     const groups = new Map();
@@ -1777,7 +1778,7 @@ function PartnerView(p){
     tableRows = [];
     for (const [g, rs] of [...groups.entries()].sort((a,b) => b[1].reduce((x,r)=>x+r.net,0) - a[1].reduce((x,r)=>x+r.net,0))) {
       const gs = summarize(rs); rs.sort((a,b)=>b.net-a.net);
-      tableRows.push({id:"g:"+g, group:true, highlight:true, d:`${g} (${rs.length})`, acct:"", adsTxt:`${gs.adsYes} Yes`, apTxt:`${gs.approved} OK`, cnTxt:`${gs.L} Live`, rq:gs.rq, resp:gs.resp, im:gs.im, rev:gs.rev, net:gs.net, pl:gs.pl, flTxt: gs.actionable ? `${gs.actionable} to act on` : "--"});
+      tableRows.push({id:"g:"+g, group:true, highlight:true, d:`${g} (${rs.length})`, acct:"", opTxt:`${int(rs.filter(r => r.opv).length)} open`, adsTxt:`${gs.adsYes} Yes`, apTxt:`${gs.approved} OK`, cnTxt:`${gs.L} Live`, rq:gs.rq, resp:gs.resp, im:gs.im, rev:gs.rev, net:gs.net, pl:gs.pl, flTxt: gs.actionable ? `${gs.actionable} to act on` : "--"});
       tableRows.push(...rs);
     }
   }
