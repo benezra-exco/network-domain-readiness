@@ -342,6 +342,31 @@ function slug(s){ return String(s).toLowerCase().replace(/[^a-z0-9]+/g,"-").repl
 function partners(){ return (S.config && S.config.partners) || []; }
 
 /* ============================ status logic (mirrors pipeline/build_snapshot.py) ============================ */
+/* One stored record holds up to 256 KB. The ads.txt data covers every partner's lines, so it is stored packed: the domains once, then one bit per
+   domain for each line. S.parts.crawl always holds the plain form ({crawled, error, invalid, missing:{line:[domains]}}); records saved before
+   the packed form are plain already. Mirrors pack_crawl / unpack_crawl in pipeline/build_snapshot.py. */
+const PART_MAX = 256 * 1024;
+function packBits(list, doms){
+  const set = new Set(list), b = new Uint8Array(Math.ceil(doms.length / 8));
+  doms.forEach((d, i) => { if (set.has(d)) b[i >> 3] |= 1 << (i & 7); });
+  return btoa(String.fromCharCode(...b));
+}
+function unpackBits(str, doms){ const b = atob(str || ""); return doms.filter((d, i) => b.charCodeAt(i >> 3) & (1 << (i & 7))); }
+function packCrawl(c){
+  const miss = Object.entries(c.missing || {}), doms = [...new Set([...(c.crawled || []), ...(c.invalid || []), ...miss.flatMap(([, ds]) => ds)])].sort();
+  return {packed:1, domains:doms, crawled:packBits(c.crawled || [], doms), invalid:packBits(c.invalid || [], doms), error:c.error || {}, missing:Object.fromEntries(miss.map(([l, ds]) => [l, packBits(ds, doms)]))};
+}
+function unpackCrawl(c){
+  if (!c || !c.packed) return c;
+  return {crawled:unpackBits(c.crawled, c.domains), invalid:unpackBits(c.invalid, c.domains), error:c.error || {}, missing:Object.fromEntries(Object.entries(c.missing || {}).map(([l, b]) => [l, unpackBits(b, c.domains)]))};
+}
+async function readPart(runId, name){ const s = await S.db.doc(`runs/${runId}/parts/${name}`).get(); return s.exists ? (name === "crawl" ? unpackCrawl(s.data()) : s.data()) : null; }
+/* Checks every size before the first write, so a run is never half saved. */
+async function saveParts(runId, parts){
+  const docs = Object.entries(parts).map(([name, body]) => [name, name === "crawl" ? packCrawl(body) : body]);
+  for (const [name, body] of docs) { const n = new Blob([JSON.stringify(body)]).size; if (n > PART_MAX) throw new Error(`the "${name}" data is ${Math.round(n / 1024)} KB and one record holds 256 KB. Nothing was saved.`); }
+  for (const [name, body] of docs) await S.db.doc(`runs/${runId}/parts/${name}`).set(body);
+}
 function crawlIndex(){
   if (S._crawlIdx && S._crawlIdx.run === S.run) return S._crawlIdx;
   const c = S.parts.crawl, ok = !!(c && S.run && S.run.sources && S.run.sources.crawlex && S.run.sources.crawlex.ok);
@@ -607,7 +632,7 @@ const runSig = r => [r.id, (r.parts||[]).length, ...Object.entries(r.sources||{}
 async function loadRun(meta){
   const parts = {};
   await Promise.all((meta.parts||[]).map(async name => {
-    try { const s = await S.db.doc(`runs/${meta.id}/parts/${name}`).get(); if (s.exists) parts[name] = s.data(); } catch (e) { console.warn("part", name, e); }
+    try { const d = await readPart(meta.id, name); if (d) parts[name] = d; } catch (e) { console.warn("part", name, e); }
   }));
   S.run = meta; S.parts = parts; S._crawlIdx = null; S._dom = null; S._comp = null;
   const prev = S.runs.find(r => r.id !== meta.id && r.createdAt < meta.createdAt);
@@ -765,7 +790,13 @@ async function restoreVersion(pid, vid){
 }
 
 /* ============================ pipeline (Run now) ============================ */
-function log(msg){ S.progress.push(msg); render(); }
+function log(msg){
+  /* Pages of the same read update one line. */
+  const m = /^(.*, page )\d+$/.exec(msg), last = S.progress.length - 1;
+  if (m && last >= 0 && S.progress[last].startsWith(m[1])) S.progress[last] = msg; else S.progress.push(msg);
+  render();
+}
+const isRunFail = l => /^Run (for .+ )?failed: /.test(l);
 async function resolveTools(){
   const want = {report:/get_report$/, kits:/(^|[._])kits$/, lines:/line_statuses$/};
   const out = {};
@@ -823,10 +854,10 @@ async function keepLastGood(ps, parts, sources){
     const prev = (S.runs || []).find(r => (r.parts || []).includes(name) && !(r.sources && r.sources[key] && r.sources[key].ok === false));
     if (!prev) { log(`  ${label}: no earlier data to fall back on`); continue; }
     try {
-      const d = await S.db.doc(`runs/${prev.id}/parts/${name}`).get(); if (!d.exists) continue;
+      const d = await readPart(prev.id, name); if (!d) continue;
       const ps0 = (prev.sources && prev.sources[key]) || {}, st = ps0.stale || {};
       const from = st.from || ps0.refreshedAt || prev.createdAt;
-      parts[name] = d.data(); sources[key] = {ok:true, stale:{from, run:st.run || prev.id, msg:s.msg || "failed"}};
+      parts[name] = d; sources[key] = {ok:true, stale:{from, run:st.run || prev.id, msg:s.msg || "failed"}};
       log(`  ${label}: kept the last good data from ${fmtDate(from)}`);
     } catch (e) { console.warn("backup", name, e); }
   }
@@ -951,7 +982,7 @@ async function runPipeline(){
     S.run = saved.run; S.parts = saved.parts; S._crawlIdx = null; S._dom = null; S._comp = null;
     meta.parts = Object.keys(parts);
     log("Saving the run");
-    for (const [name, body] of Object.entries(parts)) await S.db.doc(`runs/${id}/parts/${name}`).set(body);
+    await saveParts(id, parts);
     await S.db.doc(`runs/${id}`).set(meta);
     log("Done");
     toast("Run saved");
@@ -1026,7 +1057,7 @@ async function runPartner(pid){
       parts["status_"+x.id] = {status:st}; S.parts["status_"+x.id] = parts["status_"+x.id]; summary[x.id] = partnerSummary(comp[x.id].rows);
     }
     log("Saving");
-    for (const [name, body] of Object.entries(parts)) await S.db.doc(`runs/${run.id}/parts/${name}`).set(body);
+    await saveParts(run.id, parts);
     const upd = {parts:[...new Set([...(run.parts || []), ...Object.keys(parts)])], sources, lines, summary, partners:next.partners, partnerRuns:next.partnerRuns};
     await S.db.doc(`runs/${run.id}`).update(upd);
     S.run = Object.assign({}, next, upd); S._crawlIdx = null; S._comp = null;
@@ -1458,7 +1489,8 @@ function MenuBtn(id, trigger, items){
 document.addEventListener("mousedown", e => { if (S.menu && !(e.target.closest && e.target.closest(".ndr-menu"))) { S.menu = null; render(); } });
 function ProgressCard(){
   return h(E.Card, {title: S.running === true ? "Running the pipeline" : S.running ? `Running for ${(partners().find(x => x.id === S.running) || {}).name || "partner"}` : "Last run"},
-    h(E.Stack, {direction:"column", gap:100}, S.progress.slice(-12).map((l,i) => h(E.Text, {key:i, variant: l.startsWith("  Failed") || l.startsWith("Run failed") ? "strong" : "muted"}, l)),
+    h(E.Stack, {direction:"column", gap:100}, S.progress.filter(isRunFail).map((l,i) => h(E.Alert, {key:"f"+i, status:"error"}, l)),
+      S.progress.filter(l => !isRunFail(l)).slice(-12).map((l,i) => h(E.Text, {key:i, variant: /^  .*failed: /i.test(l) ? "strong" : "muted"}, l)),
       !S.running ? h("div", null, h(E.LinkButton, {onClick:()=>{ S.progress = []; render(); }}, "Hide")) : null));
 }
 function noConfig(){

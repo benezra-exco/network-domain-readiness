@@ -26,7 +26,7 @@ OUT_DIR receives: meta.json, part_domains.json, part_conn_<pid>.json,
 part_crawl.json, part_appr_<pid>.json, part_status_<pid>.json, digest.json,
 and linetypes.json (the new config/linetypes doc) when the sheet was read
 """
-import argparse, collections, fnmatch, glob, json, os, re, sys
+import argparse, base64, collections, fnmatch, glob, json, os, re, sys
 
 
 def norm(x):
@@ -46,6 +46,38 @@ def unwrap(doc):
     if isinstance(doc, dict) and "data" in doc and isinstance(doc["data"], dict) and "version" in doc:
         return doc["data"]
     return doc
+
+
+PART_MAX = 256 * 1024  # one stored record
+
+
+def pack_crawl(c):
+    """The ads.txt data covers every partner's lines, so it is stored packed: the domains once, then one bit per domain for each line.
+    Mirrors packCrawl() in the page."""
+    miss = c.get("missing") or {}
+    doms = sorted(set(c.get("crawled") or []) | set(c.get("invalid") or []) | {d for ds in miss.values() for d in ds})
+    pos = {d: i for i, d in enumerate(doms)}
+
+    def bits(ds):
+        b = bytearray((len(doms) + 7) // 8)
+        for d in ds:
+            b[pos[d] >> 3] |= 1 << (pos[d] & 7)
+        return base64.b64encode(bytes(b)).decode()
+    return {"packed": 1, "domains": doms, "crawled": bits(c.get("crawled") or []), "invalid": bits(c.get("invalid") or []),
+            "error": c.get("error") or {}, "missing": {l: bits(ds) for l, ds in miss.items()}}
+
+
+def unpack_crawl(c):
+    """Plain form of a stored ads.txt record. Records saved before the packed form are plain already."""
+    if not c or not c.get("packed"):
+        return c
+    doms = c["domains"]
+
+    def names(s):
+        b = base64.b64decode(s or "")
+        return [d for i, d in enumerate(doms) if i >> 3 < len(b) and b[i >> 3] >> (i & 7) & 1]
+    return {"crawled": names(c.get("crawled")), "invalid": names(c.get("invalid")), "error": c.get("error") or {},
+            "missing": {l: names(s) for l, s in (c.get("missing") or {}).items()}}
 
 
 def data_rows(j):
@@ -389,7 +421,7 @@ def main():
             elif "Invalid" in s:
                 invalid.add(d)
     if not crawl_ok:
-        doc = backup("crawlex", "crawl", "CrawlEX not read")
+        doc = unpack_crawl(backup("crawlex", "crawl", "CrawlEX not read"))
         if doc:
             crawl_ok = True
             crawled, error, invalid = set(doc.get("crawled", [])), dict(doc.get("error", {})), set(doc.get("invalid", []))
@@ -575,6 +607,9 @@ def main():
     def dump(name, obj):
         with open(os.path.join(O, name), "w") as f:
             json.dump(obj, f, separators=(",", ":"))
+        size = os.path.getsize(os.path.join(O, name))
+        if size > PART_MAX and name != "digest.json":
+            print(f"WARNING: {name} is {size // 1024} KB, over the 256 KB a record can hold. Storage will refuse it.", file=sys.stderr)
 
     dump("meta.json", meta)
     if lt_read:
@@ -585,7 +620,7 @@ def main():
     if part_newdoms:
         dump("part_newdoms.json", part_newdoms)
     if crawl_ok:
-        dump("part_crawl.json", part_crawl)
+        dump("part_crawl.json", pack_crawl(part_crawl))
     for pid, st in status.items():
         dump(f"part_status_{pid}.json", {"status": st})
     for pid, c in part_conn.items():
