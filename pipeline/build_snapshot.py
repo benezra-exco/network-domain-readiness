@@ -273,7 +273,8 @@ def opportunity(ads, ap, rq, im, net, t, mix=None, rules=None):
         return ""
     if im > 0:
         return ""
-    if rq >= t["opt"] and ads_missing:
+    # Rejected domains never get an ads.txt action: the line wouldn't help.
+    if rq >= t["opt"] and ads_missing and not rej:
         return "OPT_ADS"
     if rq >= t["opt"] and not ap_ok:
         return "OPT_APPR"

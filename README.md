@@ -29,7 +29,7 @@ Live page (Claude artifact): https://claude.ai/artifact/QhBfE8NmP6zmNxPMtd8bTE
 | Index Exchange | Indexexchange | Index oRTB + Index- Prebid | Google Sheet (Approval Status, D = domain, H = status; latest row wins; reason on hover) |
 | Magnite | Magnite, Rubicon | Rubicon | Magnite status-code report (upload; most-requested code per domain: 0/10/55/64 Approved, 21 Rejected, others Needs review; see DP-4738) |
 
-Partners are config, not code: add one in the page under **Partners & settings** with its OVP demandPartner value, its CrawlEX SSP name(s) and an approval source.
+Partners are config, not code: add one with **Add partner** (Overview or Settings) with its OVP demandPartner value, its CrawlEX SSP name(s) and an approval source.
 
 ## Status logic
 
