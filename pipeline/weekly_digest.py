@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Weekly digest for Network Domain Readiness.
 
-Usage: python3 -I weekly_digest.py LATEST_DIR WEEKAGO_DIR APPROVALS_DIR OUT_MD [IGNORES_DIR]
+Usage: python3 -I weekly_digest.py LATEST_DIR WEEKAGO_DIR APPROVALS_DIR OUT_MD [IGNORES_DIR [WL_DIR]]
 
 LATEST_DIR   ArtifactData out_dir dump of runs/<latest>/parts  (+ the run meta saved as meta.json)
 WEEKAGO_DIR  dump of runs/<run ~7 days earlier>/parts (status_*.json only needed); may be empty
 APPROVALS_DIR files version_<pid>.json = the active approvals/<pid>/versions/<vid> doc
+WL_DIR       what is known about the allow lists: the `wl` docs (marks), the `wllists` docs (list files) and config/allowlists.
+             Domains already in a list are not listed as Connect, and confirmed removals not as Remove (same rule as the page).
 Writes a Markdown digest to OUT_MD and prints a one-line push summary.
 """
-import glob, json, os, sys
+import glob, json, os, re, sys
 from datetime import datetime, timezone
 
 OPP = {"OP_ADS": "Add ads.txt line", "OP_APPR": "Submit for approval", "OP_CONN": "Connect", "OP_REJ": "Ask for manual approval", "OP_HP": "Escalate 0 imps", "OPT_ADS": "Remove: no ads.txt", "OPT_APPR": "Remove: not approved", "MG_SETUP": "Fix setup", "MG_ADS": "Fix ads.txt line", "MG_THR": "Escalate throttling", "MG_IVT": "Check traffic quality"}
@@ -34,6 +36,47 @@ def find(folder, name):
     return load(hits[0]) if hits else None
 
 
+# same names as ALLOW_DEFAULT_NAME in the page
+DEFAULT_LIST_NAME = {"triplelift": "Triplelift", "nexxen": "Unruly", "pubmatic": "Pubmatic", "pubmatic-prebid": "Pubmatic", "index": "Index Exchange", "index-prebid": "Index Exchange", "magnite": "Rubicon"}
+
+
+def allow_ids(p, rows):
+    """The partner's allow list IDs: the IDs in Settings win, else its row in the Approval Logins sheet (page: partnerAllow)."""
+    ids = re.findall(r"\d{6,9}", ",".join(p.get("allowListIds") or []))
+    if ids:
+        return ids
+    key = lambda x: re.sub(r"[^a-z0-9]", "", re.sub(r"\(.*?\)", "", str(x or "").lower()))
+    want = key(p.get("allowListName") or DEFAULT_LIST_NAME.get(p["id"]) or p["name"])
+    row = next((r for r in rows if key(r["name"]) == want), None) or next((r for r in rows if key(r["name"]).startswith(want) and not re.search("old|notrelevant", key(r["name"]))), None)
+    return [x["id"] for x in row["lists"]] if row else []
+
+
+def allow_state(folder, partners):
+    """{(domain, partner id): "in" | "removed"}; the newest fact wins (page: allowState)."""
+    docs = [load(f) for f in glob.glob(os.path.join(folder, "**", "*.json"), recursive=True)]
+    marks = [x for x in docs if x.get("domain") and x.get("partner")]
+    files = {str(x["id"]): x for x in docs if x.get("id") and x.get("asOf") and isinstance(x.get("domains"), list)}
+    rows = next((x["rows"] for x in docs if isinstance(x.get("rows"), list) and "readAt" in x), [])
+    out, newest, have, full = {}, {}, {}, {}
+    for p in partners:
+        ids = allow_ids(p, rows)
+        fs = [files[i] for i in ids if i in files]
+        have[p["id"]], full[p["id"]] = fs, bool(ids) and len(fs) == len(ids)
+        for f in fs:
+            for d in f["domains"]:
+                newest[(d, p["id"])] = max(newest.get((d, p["id"]), ""), f["asOf"])
+                out[(d, p["id"])] = "in"
+    for m in marks:
+        k = (m["domain"], m["partner"])
+        if m.get("status") == "added":
+            gone = full.get(k[1]) and k not in newest and all(f["asOf"] > str(m.get("at")) for f in have[k[1]])
+            if not gone:
+                out[k] = "in"
+        elif m.get("confirmed") and not newest.get(k, "") > str(m.get("removedAt")):
+            out[k] = "removed"
+    return out
+
+
 def main():
     latest, weekago, apdir, out = sys.argv[1:5]
     meta = find(latest, "meta.json") or {}
@@ -57,12 +100,16 @@ def main():
             x = load(f)
             if x.get("status") == "active" and str(x.get("expires", "9")) >= now[:19]:
                 ign.add((x.get("domain"), x.get("partner"), x.get("op")))
+    lists = allow_state(sys.argv[6], meta.get("partners", [])) if len(sys.argv) > 6 and os.path.isdir(sys.argv[6]) else {}
+    def handled(d, pid, op):
+        a = lists.get((d, pid))
+        return (op == "OP_CONN" and a == "in") or (op in ("OPT_ADS", "OPT_APPR") and a == "removed")
     def op_of(s):
         f = s.split("|")
         return f[4] if len(f) > 4 else ""
     for pid, st in cur.items():
         pv = old.get(pid, {})
-        live = {d: s for d, s in st.items() if d not in low and (d, pid, op_of(s)) not in ign and (d, pid, "ALL") not in ign}
+        live = {d: s for d, s in st.items() if d not in low and (d, pid, op_of(s)) not in ign and (d, pid, "ALL") not in ign and not handled(d, pid, op_of(s))}
         new_op = sorted([d for d, s in live.items() if op_of(s) and op_of(pv.get(d, "")) != op_of(s)], key=lambda d: -rev.get(d, 0))
         md.append(f"## {names.get(pid, pid)}")
         if old and pid not in old:

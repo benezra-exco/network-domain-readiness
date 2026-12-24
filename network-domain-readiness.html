@@ -16,6 +16,8 @@ body{margin:0;background:var(--surface-page-default);color:var(--text-body);font
 .ndr-side{display:flex;flex-direction:column;flex:none;background:var(--navigation-surface);border-right:var(--border-width-s) solid var(--navigation-border)}
 .ndr-side .ex-sb{flex:1;min-height:0;border-right:none}
 .ndr-side .ex-sb-foot{display:none}
+/* The menu caps an open group at 600px, which hides partners after the 17th. The menu itself scrolls. */
+.ndr-side .ex-sb-sub--open{max-height:none}
 .ndr-logo{padding:var(--space-500) var(--space-600) var(--space-300);display:flex;align-items:center;gap:var(--space-250)}
 .ndr-main{position:relative;flex:1;min-width:0;overflow:auto;padding:var(--space-700) var(--space-750) 60px;display:flex;flex-direction:column;gap:var(--space-500)}
 @media (max-width:760px){.ndr-side{display:none}.ndr-main{padding:var(--space-500) max(var(--space-400),env(safe-area-inset-right,0px)) 60px max(var(--space-400),env(safe-area-inset-left,0px))}}
@@ -119,13 +121,13 @@ const EXCO_TOOLS = "EXCO TOOLS", GSHEETS = "Google Sheets", GDRIVE = "Google Dri
 const DEFAULT_PARTNERS = [
   {id:"triplelift",name:"TripleLift",demandPartner:["Triplelift"],demandType:[],ssps:["Triplelift"],approval:{mode:"gsheet_reject",sheetId:"15sU2pdmQST2ILAQTbDRpbWWk3godWYnlDrFQqTwOfEY",tab:"Rejected Domains",domainCol:"A",statusCol:"B"}},
   {id:"nexxen",name:"Nexxen (Unruly)",demandPartner:["Unruly"],demandType:[],ssps:["Unruly"],approval:{mode:"allowlist"}},
-  {id:"pubmatic",name:"PubMatic oRTB",demandPartner:["Pubmatic"],demandType:["RTB"],ssps:["Pubmatic- oRTB"],approval:{mode:"upload"}},
-  {id:"pubmatic-prebid",name:"PubMatic Prebid",demandPartner:["Pubmatic"],demandType:["PREBID"],ssps:["Pubmatic- Prebid"],approval:{mode:"upload"}},
+  {id:"pubmatic",name:"PubMatic oRTB",demandPartner:["Pubmatic"],demandType:["RTB"],ssps:["Pubmatic- oRTB"],allowListIds:["oRTB WL 6463881"],approval:{mode:"upload"}},
+  {id:"pubmatic-prebid",name:"PubMatic Prebid",demandPartner:["Pubmatic"],demandType:["PREBID"],ssps:["Pubmatic- Prebid"],allowListIds:["Prebid WL 6468245"],approval:{mode:"upload"}},
   {id:"index",name:"Index Exchange oRTB",demandPartner:["Indexexchange"],demandType:["RTB"],ssps:["Index oRTB"],allowListIds:["oRTB WL 6501260"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"index-prebid",name:"Index Exchange Prebid",demandPartner:["Indexexchange"],demandType:["PREBID"],ssps:["Index- Prebid"],allowListIds:["Prebid WL 6501225"],approval:{mode:"gsheet",sheetId:"1jv4NH1G3DPeVSq_v-DxclKi6HcZ9Hx74bOOIxQH44_4",tab:"Approval Status",domainCol:"D",statusCol:"H"}},
   {id:"magnite",name:"Magnite",demandPartner:["Magnite","Rubicon"],demandType:[],ssps:["Rubicon"],approval:{mode:"statuscode",approvedCodes:["0","10","55","64"],rejectedCodes:["21"]}}
 ];
-const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500, rejectHigh:1000, highPotential:500, optMinRequests:20000};
+const DEFAULT_SETTINGS = {windowDays:7, exclude:[], lowRevenue:10, lowPlayerLoads:2500, rejectHigh:1000, highPotential:500, optMinRequests:20000, followDays:7};
 const GDA = {sheetId:"1MSFnHd49XcH6HXEGHvV4bPEFW7R5Qo_AHfC10IxlcqE", tab:"Ignored Domains - Tool"};
 /* Default allow lists (Cedato) per partner: "Ex.co - Approval Logins", column A = partner, column E = allow list IDs. Only A and E are read. */
 const ALLOW = {sheetId:"19z1vpX9y-FL_hWxub-8YuWBw1Aj8J7YYM4-uLuWzdxI", tab:"OVP - WEB (Seat - 368531133)", url:id => `https://dashboard.cedato.com/list/manage/${id}`};
@@ -226,6 +228,7 @@ const OPP = {
   OP_ADS:{title:"Add ads.txt line", short:"Partner not sending and a mandatory ads.txt line is missing. Only approved or not submitted domains; rejected and pending ones are left out.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand team"},
   OP_APPR:{title:"Submit for approval", short:"Mandatory ads.txt lines are in, but the domain was never submitted.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
   OP_CONN:{title:"Connect", short:"Mandatory ads.txt lines in and approved, but no requests.", sec:"opp", tag:"Quick fix", tone:"warning", owner:""},
+  OP_WL:{title:"In allow list, no requests", short:"Already in the allow list with ads.txt and approval in place, but no requests. Check that the supply tag is connected to the demand tag.", sec:"opp", tag:"Check", tone:"warning", owner:""},
   OP_REJ:{title:"Ask for manual approval", short:"Rejected by the partner, high Network revenue.", sec:"opp", tag:"", tone:"", owner:"Demand Manager"},
   OP_HP:{title:"Escalate 0 imps", short:"High Network revenue, sending, 0 impressions.", sec:"opp", tag:"Act", tone:"warning", owner:"Demand Manager"},
   OPT_ADS:{title:"Remove: no ads.txt", short:"Sending requests, 0 impressions, a mandatory ads.txt line is missing. After removing, send to Shiran for the line.", sec:"opt", tag:"Fix", tone:"error", owner:""},
@@ -241,8 +244,11 @@ const MG_KEYS = ["MG_SETUP","MG_ADS","MG_THR","MG_IVT"];
 const MG_TITLES = MG_KEYS.map(k => OPP[k].title);
 const isMgFilter = f => f && f.key === "op" && f.value && f.value.length === MG_KEYS.length && MG_TITLES.every(t => f.value.includes(t)) && !(f.operator||"").startsWith("None");
 /* Every list shows the same columns in the same order (domain, account, opportunity, ads.txt, approval, metrics). These lists add columns of their own at the end. */
-const OPP_EXTRA = {OP_ADS:["miss"], OP_CONN:["wlc"], OPT_ADS:["miss","wlc"], OPT_APPR:["wlc"]};
-const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_REJ","OP_HP","MG_SETUP","MG_ADS","MG_THR","MG_IVT","OPT_ADS","OPT_APPR"];
+const OPP_EXTRA = {OP_ADS:["miss"], OP_CONN:["wlc"], OP_WL:["wlc"], OPT_ADS:["miss","wlc"], OPT_APPR:["wlc"]};
+const OPP_ORDER = ["OP_ADS","OP_APPR","OP_CONN","OP_WL","OP_REJ","OP_HP","MG_SETUP","MG_ADS","MG_THR","MG_IVT","OPT_ADS","OPT_APPR"];
+
+/* Done here, but the report window doesn't show it yet, so it isn't counted as open. */
+const WAIT = {add:"Added, waiting for requests", rem:"Removed, waiting for new data"};
 
 /* ============================ state ============================ */
 const S = {
@@ -250,7 +256,7 @@ const S = {
   runs:[], runsLoaded:false, run:null, parts:{}, prevStatus:null, prevCrawl:null, prevMeta:null,
   config:null, configSeen:false, settings:{...DEFAULT_SETTINGS},
   approvals:{}, maps:{}, dists:{}, mapVer:{}, apprV:0, versions:{},
-  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsS:"All statuses", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
+  view:"overview", accounts:[], filters:{}, search:{}, groupBy:false, hideLow:true, ignores:[], ignoresLoaded:false, impact:{}, impactBusy:false, addsF:"Added", addsP:"All partners", addsS:"All statuses", addsQ:"", sel:{}, ignoreDlg:null, allow:null, wl:[], lists:{}, listBusy:false, newSel:[], newQ:"", ovSort:(()=>{ try { return localStorage.getItem("ndr.ovSort") || "Revenue|desc"; } catch { return "Revenue|desc"; } })(), legacy:(()=>{ try { return localStorage.getItem("ndr.legacy") === "1"; } catch { return false; } })(),
   drawer:null, running:false, progress:[], loadErr:null, names:{}, toast:null,
   pending:null, acctQ:"",
   ovF:[], ovQ:"", pe:null, confirm:null, cfgTab:"Partners", cfgQ:"", srcF:"All", srcQ:"", srcOpen:null
@@ -272,7 +278,7 @@ const LC = (() => {
     set: (k, v) => tx("readwrite", st => st.put(v, k)).catch(e => console.warn("cache", e))
   };
 })();
-const CACHE_STATE = ["config","settings","allow","lineTypes","wl","impact","ignores","approvals","maps","dists","mapVer"];
+const CACHE_STATE = ["config","settings","allow","lineTypes","wl","lists","impact","ignores","approvals","maps","dists","mapVer"];
 let cacheTimer = null, cacheSig = null, cacheReady = false;
 function cacheState(){
   if (!cacheReady) return;
@@ -404,11 +410,13 @@ function untypedLines(p){
   return p.ssps.flatMap(s => (L[s] || []).filter(l => !known.has(lineKey(s, l))));
 }
 function isSheet(mode){ return mode === "gsheet" || mode === "gsheet_reject"; }
+/* Partners split by demand type can share one uploaded file (approval.sameAs = the partner that holds it). */
+const upId = p => (p.approval && p.approval.sameAs) || p.id;
 function isUpload(mode){ return mode === "upload" || mode === "allowlist" || mode === "statuscode"; }
 function partnerApprovalMap(p){
   const mode = p.approval.mode;
   if (isSheet(mode)) { const part = S.parts["appr_"+p.id]; return part ? part.map : null; }
-  if (isUpload(mode)) return S.maps[p.id] || null;
+  if (isUpload(mode)) return S.maps[upId(p)] || null;
   return null;
 }
 /* lines = the partner's mandatory (core) lines. */
@@ -428,7 +436,7 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   else if (mode === "allowlist") ap = v ? "A" : "NA";
   else if (mode === "gsheet_reject") { ap = v != null ? "R" : "NRJ"; if (v && v !== "Rejected") apRaw = v; }
   else if (mode === "gsheet") { if (v == null || isSkipVal(v, p.approval.values)) ap = "NS"; else { ap = canon(v, p.approval.values); apRaw = v; } }
-  else if (mode === "statuscode") { mix = codeMix(p.id, d); if (mix) { ap = codeApproval(mix, codeRules(p)); apRaw = mixText(mix); } else if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
+  else if (mode === "statuscode") { mix = codeMix(upId(p), d); if (mix) { ap = codeApproval(mix, codeRules(p)); apRaw = mixText(mix); } else if (v == null) ap = "NCD"; else { const dv = decodeAppr(v); ap = dv.c; apRaw = dv.raw; } }
   else { if (v == null) ap = "NS"; else { const dv = decodeAppr(v), raw = dv.raw || CANON_WORD[dv.c] || ""; ap = raw && !isSkipVal(raw, p.approval.values) ? canon(raw, p.approval.values) : raw ? "NS" : dv.c; apRaw = dv.raw; } }
   const c = conn[d] || [0,0,0,0];
   const rq = c[0]||0, im = c[1]||0, rev = c[2]||0, hasResp = c.length > 3, resp = hasResp ? (c[3]||0) : null;
@@ -480,10 +488,22 @@ function ignoreIndex(){
   S._ignIdx = {src:S.ignores, map}; return map;
 }
 function ignoredBy(d, pid, op){ if (!op) return null; const m = ignoreIndex(); return m.get(`${d}|${pid}|${op}`) || m.get(`${d}|${pid}|ALL`) || null; }
-/* Rows of one partner with the opportunity bucket (opv) after ignores. */
+/* Rows of one partner with the bucket shown (opv) after allow list state, removals and ignores.
+   al = allow list state, wait = done here but not in the data yet, still = confirmed removed and still sending.
+   The saved run status keeps OP_CONN for all of them: the daily script doesn't know the allow lists. */
 function oppRows(pid){
-  const c = computed()[pid]; if (!c) return [];
-  return c.rows.map(r => { const ig = ignoredBy(r.d, pid, r.op); return ig ? Object.assign({}, r, {opv:"", ign:ig}) : (r.opv === r.op ? r : Object.assign({}, r, {opv:r.op, ign:null})); });
+  const all = computed(), key = [all, S.ignores, S.wl, S.lists, S.allow, S.settings, S.run];
+  if (!S._opp || !key.every((v, i) => v === S._opp.key[i])) S._opp = {key, by:{}};
+  if (S._opp.by[pid]) return S._opp.by[pid];
+  const c = all[pid]; if (!c) return [];
+  const state = allowState(c.p), w = S.run.window, days = followDays();
+  return (S._opp.by[pid] = c.rows.map(r => {
+    const al = state(r.d); let opv = r.op, wait = "", still = false;
+    if (opv === "OP_CONN" && al.in) { if (al.since && dayDiff(al.since, w.end) < days) { opv = ""; wait = "add"; } else opv = "OP_WL"; }
+    else if (opv && OPP[opv].sec === "opt" && al.rem) { if (w.start <= String(al.rem.removedAt).slice(0,10)) { opv = ""; wait = "rem"; } else still = true; }
+    const ig = ignoredBy(r.d, pid, r.op) || ignoredBy(r.d, pid, opv);
+    return Object.assign({}, r, ig ? {opv:"", ign:ig, wait:"", still:false, al} : {opv, ign:null, wait, still, al});
+  }));
 }
 /* "6485757, 6454709\n\nPrebid WL - 6501225" -> [{id, label}] */
 function parseAllowCell(text){
@@ -521,25 +541,95 @@ function allowLinks(p, size){
   return h(E.Stack, {direction:"row", gap:250, wrap:true, align:"center"}, lists.map(x => h(E.LinkButton, {key:x.id, href:ALLOW.url(x.id), size}, `Allow list ${x.id}${x.label ? " (" + x.label + ")" : ""}`)));
 }
 function wlId(d, pid){ return `${d}~${pid}`.replace(/[^A-Za-z0-9_\-.~:@+]/g, "_").slice(0, 190); }
-function wlIndex(){ if (S._wlIdx && S._wlIdx.src === S.wl) return S._wlIdx.map; const m = new Map(); for (const x of S.wl) if (x.status === "added") m.set(`${x.domain}|${x.partner}`, x); S._wlIdx = {src:S.wl, map:m}; return m; }
-function wlOf(d, pid){ return wlIndex().get(`${d}|${pid}`) || null; }
+function wlIndex(){ if (S._wlIdx && S._wlIdx.src === S.wl) return S._wlIdx.map; const m = new Map(); for (const x of S.wl) m.set(`${x.domain}|${x.partner}`, x); S._wlIdx = {src:S.wl, map:m}; return m; }
+const followDays = () => { const n = +S.settings.followDays; return n > 0 ? n : 7; };
+const listSets = new WeakMap();
+function listSet(f){ let x = listSets.get(f); if (!x) { x = new Set(f.domains || []); listSets.set(f, x); } return x; }
+/* Is a domain in the partner's allow list? The newest fact wins: a mark made here (added, confirmed removed) or the list's own file from Cedato.
+   how: mark | file | gone (marked, but missing from newer files) | removed | not (every list has a file, domain in none) | "" (unknown). */
+function allowState(p){
+  const ids = partnerAllow(p).map(x => x.id), files = ids.map(id => S.lists[id]).filter(Boolean), all = ids.length > 0 && files.length === ids.length, marks = wlIndex();
+  return d => {
+    const m = marks.get(`${d}|${p.id}`), file = files.filter(f => listSet(f).has(d)).sort((a, b) => String(b.asOf).localeCompare(String(a.asOf)))[0] || null;
+    if (m && m.status === "added") {
+      if (all && !file && files.every(f => f.asOf > m.at)) return {in:false, how:"gone", mark:m};
+      return {in:true, how:"mark", mark:m, file, since:addDayOf(m)};
+    }
+    if (m && m.confirmed && !(file && file.asOf > m.removedAt)) return {in:false, how:"removed", rem:m};
+    if (file) return {in:true, how:"file", file, rem:m && m.confirmed ? m : null};
+    return {in:false, how:all ? "not" : ""};
+  };
+}
+const shortDay = iso => { try { return new Date(iso).toLocaleDateString("en-GB", {day:"numeric", month:"short"}); } catch { return String(iso || ""); } };
+/* Text, tone and hover for the Allow list column. */
+function allowText(al){
+  const m = al.mark, f = al.file;
+  if (al.how === "mark") return [`Added ${shortDay(m.addedAt || m.at)}`, "info", `Marked by ${m.addedByName || m.byName || "someone"}${f ? `. Also in the list file of ${shortDay(f.asOf)}` : ""}`];
+  if (al.how === "file") return [`In list (${shortDay(f.asOf)} file)`, al.rem ? "error" : "info", al.rem ? `Confirmed removed ${shortDay(al.rem.removedAt)}, but still in the newer file of list ${f.id}` : `In the file of list ${f.id}`];
+  if (al.how === "gone") return ["Marked, not in list", "error", `Marked ${shortDay(m.addedAt || m.at)}, but the newer list file doesn't have it`];
+  if (al.how === "removed") return [`Removed ${shortDay(al.rem.removedAt)}`, "", `Confirmed by ${al.rem.byName || "someone"}`];
+  return al.how === "not" ? ["Not in list", "", "Not in the uploaded list file"] : ["Not marked", "", "No list file uploaded for this partner yet. Upload it in Data sources to check."];
+}
+/* Opportunity label of a row, waiting states included. */
+const oppText = r => r.opv ? OPP[r.opv].title + (r.still ? " · still sending" : "") : r.wait ? WAIT[r.wait] : "";
+function oppTip(r){
+  if (r.wait === "add") return `Marked as added ${shortDay(r.al.since)}. Moves to "${OPP.OP_WL.title}" if there are still no requests ${followDays()} days later.`;
+  if (r.wait === "rem") return `Confirmed removed ${shortDay(r.al.rem.removedAt)}. Comes back if it still sends once the report starts after that day.`;
+  return OPP[r.opv].short + (r.still ? ` Confirmed removed ${shortDay(r.al.rem.removedAt)}, and it still sends.` : "") + (r.al.how === "gone" ? " It was marked as added, but the newer list file doesn't have it." : "");
+}
+async function saveMarks(p, docs, msg){
+  try { for (const {id, ...x} of docs) await S.db.doc(`wl/${id}`).set(x); S.sel[p.id] = []; S.newSel = []; toast(msg); }
+  catch (e) { writeErr(e); return false; }
+  if (backupSheet()) backupAdds(docs).catch(e => toast(`Saved, but the backup sheet wasn't updated (${mcpMsg(e)}). Use Back up on Allow list changes.`, "error"));
+  return true;
+}
+const markBase = (p, d, now) => ({id:wlId(d, p.id), domain:d, partner:p.id, partnerName:p.name, by:S.me || null, byName:S.meName || "", at:now, gs:false});
 async function markAllowList(p, rows, added){
   if (!rows.length) return;
-  const now = new Date().toISOString(), lists = partnerAllow(p).map(x => x.id), docs = [];
+  const now = new Date().toISOString(), lists = partnerAllow(p).map(x => x.id);
+  await saveMarks(p, rows.map(r => {
+    const prev = S.wl.find(x => x.id === wlId(r.d, p.id)), was = !!prev && prev.status === "added", first = prev && (prev.addedAt || (was ? prev.at : null));
+    /* The first add date is kept, so the impact keeps measuring from the day the domain was really added. A mark the list file proved wrong starts again. */
+    const keep = was && first && !(r.al && r.al.how === "gone");
+    return Object.assign(markBase(p, r.d, now), {lists, status:added ? "added" : "removed", addedAt:added ? (keep ? first : now) : (first || null),
+      addedByName:added && !keep ? (S.meName || "") : ((prev && (prev.addedByName || prev.byName)) || ""), removedAt:added ? null : now});
+  }), added ? `Marked ${rows.length} as added to ${p.name}'s allow list` : `Unmarked ${rows.length}`);
+}
+/* The domains were taken out of the partner's allow list. They leave the removal list until the report window starts after today. */
+async function confirmRemoved(p, rows){
+  if (!rows.length) return;
+  const now = new Date().toISOString(), lists = partnerAllow(p).map(x => x.id), n = (S.run && S.run.window) ? dayDiff(S.run.window.start, S.run.window.end) + 2 : 8;
+  await saveMarks(p, rows.map(r => {
+    const prev = S.wl.find(x => x.id === wlId(r.d, p.id)), was = !!prev && prev.status === "added";
+    return Object.assign(markBase(p, r.d, now), {lists, status:"removed", confirmed:true, reason:r.op, wasAdded:was, addedAt:(prev && (prev.addedAt || (was ? prev.at : null))) || null, addedByName:(prev && (prev.addedByName || (was ? prev.byName : ""))) || "", removedAt:now});
+  }), `Confirmed ${rows.length} removed from ${p.name}. Any that still send come back here from ${shiftDay(dayStr(new Date()), n)}.`);
+}
+async function undoRemoved(p, marks){
+  if (!marks.length) return;
+  const now = new Date().toISOString();
+  await saveMarks(p, marks.map(m => Object.assign(markBase(p, m.domain, now), {lists:m.lists || [], status:m.wasAdded ? "added" : "none", undone:true, addedAt:m.addedAt || null, addedByName:m.addedByName || "", removedAt:null})), `Undid ${marks.length} removal${marks.length === 1 ? "" : "s"}`);
+}
+/* Allow list files downloaded from Cedato (List<ID>.txt, one domain per line). */
+async function uploadLists(files){
+  const list = [...(files || [])]; if (!list.length || S.listBusy) return;
+  const known = new Set(partners().flatMap(p => partnerAllow(p).map(x => x.id))), ok = [], bad = [];
+  S.listBusy = true; render();
   try {
-    for (const r of rows) {
-      const id = wlId(r.d, p.id), prev = S.wl.find(x => x.id === id);
-      const first = prev && (prev.addedAt || (prev.status === "added" ? prev.at : null));
-      /* The first add date is kept, so the impact keeps measuring from the day the domain was really added. */
-      const x = {domain:r.d, partner:p.id, partnerName:p.name, lists, status:added ? "added" : "removed", by:S.me || null, byName:S.meName || "", at:now,
-        addedAt: added ? (prev && prev.status === "added" && first ? first : now) : (first || null), addedByName: added && !(prev && prev.status === "added") ? (S.meName || "") : ((prev && (prev.addedByName || prev.byName)) || ""),
-        removedAt: added ? null : now, gs:false};
-      await S.db.doc(`wl/${id}`).set(x); docs.push(Object.assign({id}, x));
+    for (const f of list) {
+      const id = (f.name.match(/\d{6,9}/) || [])[0];
+      if (!id) { bad.push(`${f.name}: no list ID in the file name`); continue; }
+      if (!known.has(id)) { bad.push(`${f.name}: no partner uses list ${id}`); continue; }
+      const text = (await f.text()).replace(/^\uFEFF/, ""), asOf = new Date(f.lastModified || Date.now()).toISOString(), cur = S.lists[id];
+      if (cur && cur.asOf > asOf) { bad.push(`${f.name}: a newer file (${shortDay(cur.asOf)}) is already in use`); continue; }
+      const all = [...new Set(text.split(/[\s,;"]+/).map(norm).filter(d => /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(d)))].sort();
+      if (!all.length) { bad.push(`${f.name}: no domains found`); continue; }
+      let domains = all; if (JSON.stringify(domains).length > 230000) { const net = new Set(domainRows().map(r => r.d)); domains = all.filter(d => net.has(d)); }
+      const doc = {id, domains, count:all.length, fileName:f.name, asOf, uploadedAt:new Date().toISOString(), by:S.me || null, byName:S.meName || ""};
+      await S.db.doc(`wllists/${id}`).set(doc); S.lists = Object.assign({}, S.lists, {[id]:doc}); ok.push(id);
     }
-    S.sel[p.id] = []; S.newSel = [];
-    toast(added ? `Marked ${rows.length} as added to ${p.name}'s allow list` : `Unmarked ${rows.length}`);
-  } catch (e) { writeErr(e); return; }
-  if (backupSheet()) backupAdds(docs).catch(e => toast(`Marked, but the backup sheet wasn't updated (${mcpMsg(e)}). Use Back up on Added to allow list.`, "error"));
+    toast(`${ok.length ? `Loaded ${ok.length === 1 ? "list " + ok[0] : ok.length + " lists"}` : "Nothing loaded"}${bad.length ? `. ${bad.join("; ")}` : ""}`, bad.length ? "error" : undefined);
+  } catch (e) { writeErr(e); }
+  finally { S.listBusy = false; render(); }
 }
 function missingLines(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.core.filter(l => cr.missing[l] && cr.missing[l].has(d)) : []; }
 function missingRebroadcast(pid, d){ const c = computed()[pid], cr = crawlIndex(); return c ? c.lines.filter(l => !c.core.includes(l) && cr.missing[l] && cr.missing[l].has(d)) : []; }
@@ -590,7 +680,7 @@ function apTooltip(pid, r){
   const p = partners().find(x => x.id === pid);
   if (!p) return "";
   if (p.approval.mode === "statuscode") {
-    const dist = (S.dists[pid] || {})[r.d];
+    const dist = (S.dists[upId(p)] || {})[r.d];
     const parts = [];
     if (r.mix) parts.push("Share of requests by code: " + r.apRaw);
     else { if (r.apRaw) parts.push(r.apRaw); if (dist) parts.push("By requests: " + dist.split(",").map(x => { const [c,v] = x.split(":"); return `${c} ${v}%`; }).join(", ")); }
@@ -621,6 +711,7 @@ async function boot(){
   db.doc("config/allowlists").onSnapshot(s => { S.allow = s.exists ? s.data() : null; render(); }, e => console.warn(e));
   db.doc("config/linetypes").onSnapshot(s => { S.lineTypes = s.exists ? s.data() : null; render(); }, e => console.warn(e));
   db.collection("wl").onSnapshot(snap => { S.wl = snap.docs.map(d => Object.assign({id:d.id}, d.data())); render(); }, e => console.warn(e));
+  db.collection("wllists").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.lists = m; render(); }, e => console.warn(e));
   db.collection("impact").onSnapshot(snap => { const m = {}; for (const d of snap.docs) m[d.id] = d.data(); S.impact = m; S.impactLoaded = true; render(); }, e => console.warn(e));
   db.collection("ignores").onSnapshot(snap => { S.ignores = snap.docs.map(d => Object.assign({id:d.id}, d.data())); S.ignoresLoaded = true; render(); }, e => console.warn(e));
   db.collection("runs").orderBy("createdAt","desc").limit(12).onSnapshot(async snap => {
@@ -655,7 +746,7 @@ async function loadRun(meta){
 }
 const apprSubs = {};
 function subscribeApprovals(){
-  for (const p of partners()) {
+  for (const p of partners().map(x => ({id:upId(x), approval:x.approval}))) {
     if (!isUpload(p.approval.mode) || apprSubs[p.id]) continue;
     apprSubs[p.id] = S.db.doc(`approvals/${p.id}`).onSnapshot(async s => {
       const a = s.exists ? Object.assign({}, s.data()) : null;
@@ -734,7 +825,7 @@ document.addEventListener("keydown", e => {
 async function saveSettings(patch){
   const cur = Object.assign({}, DEFAULT_SETTINGS, S.settings), num = (v, d) => (v === "" || v == null || isNaN(+v)) ? d : Math.max(0, +v);
   const next = {...S.settings, windowDays:Math.max(1, Math.min(31, num(patch.windowDays, cur.windowDays) || 7)), exclude:patch.exclude ?? cur.exclude ?? [], lowRevenue:num(patch.lowRevenue, cur.lowRevenue), lowPlayerLoads:num(patch.lowPlayerLoads, cur.lowPlayerLoads),
-    rejectHigh:num(patch.rejectHigh, cur.rejectHigh), highPotential:num(patch.highPotential, cur.highPotential), optMinRequests:num(patch.optMinRequests, cur.optMinRequests), updatedAt:new Date().toISOString()};
+    rejectHigh:num(patch.rejectHigh, cur.rejectHigh), highPotential:num(patch.highPotential, cur.highPotential), optMinRequests:num(patch.optMinRequests, cur.optMinRequests), followDays:Math.max(1, num(patch.followDays, cur.followDays) || 7), updatedAt:new Date().toISOString()};
   try { await S.db.doc("config/settings").set(next); toast("Run settings saved"); return true; } catch (e) { writeErr(e); return false; }
 }
 async function handleFile(pid, file){
@@ -770,7 +861,7 @@ function buildStatusCodeMap(pd, p){
   return {map, dist};
 }
 async function saveUpload(){
-  const pd = S.pending; const p = partners().find(x => x.id === pd.pid); const mode = p.approval.mode;
+  const pd = S.pending; const p = partners().find(x => x.id === pd.pid); const mode = p.approval.mode, src = upId(p);
   let map = {}, dist = null;
   if (mode === "statuscode") ({map, dist} = buildStatusCodeMap(pd, p));
   else for (const r of pd.rows) { const d = norm(r[pd.domainIdx]); if (!d) continue; map[d] = mode === "allowlist" ? "A" : encodeAppr(r[pd.statusIdx], p.approval.values); }
@@ -783,12 +874,12 @@ async function saveUpload(){
     note = "Trimmed to Network domains to fit storage";
   }
   const vid = new Date().toISOString().replace(/[:.]/g,"-") + "-" + Math.random().toString(36).slice(2,6);
-  const meta = {partnerId:pd.pid, fileName:pd.fileName, uploadedBy:S.me||null, uploadedAt:new Date().toISOString(), rowCount:pd.rows.length, storedCount:Object.keys(map).length, domainCol:pd.headers[pd.domainIdx]||"", statusCol:mode==="allowlist"?null:(pd.headers[pd.statusIdx]||""), counts, note};
+  const meta = {partnerId:src, fileName:pd.fileName, uploadedBy:S.me||null, uploadedAt:new Date().toISOString(), rowCount:pd.rows.length, storedCount:Object.keys(map).length, domainCol:pd.headers[pd.domainIdx]||"", statusCol:mode==="allowlist"?null:(pd.headers[pd.statusIdx]||""), counts, note};
   try {
-    await S.db.doc(`approvals/${pd.pid}/maps/${vid}`).set(dist ? {map, dist} : {map});
-    await S.db.doc(`approvals/${pd.pid}/versions/${vid}`).set(meta);
-    await S.db.doc(`approvals/${pd.pid}`).set({activeVersion:vid, updatedAt:meta.uploadedAt});
-    S.pending = null; toast(`${pd.fileName} is now the active ${p.name} file`); loadVersions(pd.pid);
+    await S.db.doc(`approvals/${src}/maps/${vid}`).set(dist ? {map, dist} : {map});
+    await S.db.doc(`approvals/${src}/versions/${vid}`).set(meta);
+    await S.db.doc(`approvals/${src}`).set({activeVersion:vid, updatedAt:meta.uploadedAt});
+    S.pending = null; toast(`${pd.fileName} is now the active ${p.name} file`); loadVersions(src);
   } catch (e) { writeErr(e); }
 }
 async function restoreVersion(pid, vid){
@@ -1159,10 +1250,16 @@ const dayStr = d => d.toISOString().slice(0,10);
 function shiftDay(s, n){ const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return dayStr(d); }
 function dayDiff(a, b){ return Math.round((new Date(b + "T00:00:00Z") - new Date(a + "T00:00:00Z")) / 86400000); }
 const addDayOf = x => String(x.addedAt || x.at || "").slice(0,10);
+/* The day an entry is measured from: the removal for confirmed removals, otherwise the add. */
+const isRem = x => x.status === "removed" && !!x.confirmed;
+const eventDay = x => isRem(x) ? String(x.removedAt || x.at || "").slice(0,10) : addDayOf(x);
 /* Every pair ever marked added (also ones unmarked later, so their history stays). */
-function addPairs(){ return S.wl.filter(x => x.status === "added" || x.addedAt); }
+function addPairs(){ return S.wl.filter(x => x.status === "added" || x.addedAt || isRem(x)); }
 /* Reads OVP by day for each marked domain, for that partner only (its demandPartner/demandType), and stores before / since / last-7 sums.
-   Before = the 7 full days before the add day. Since = the add day to yesterday (the add day is partly before the add). Now = the last 7 days of that. */
+   Before = the 7 full days before the add day. Since = the add day to yesterday (the add day is partly before the add). Now = the last 7 days of that.
+   Confirmed removals are measured the same way around the removal, starting the day after it. */
+/* What the numbers were read for. When a partner's OVP names or demand type change, they are read again. */
+const impactSig = p => JSON.stringify([p.demandPartner || [], p.demandType || []]);
 async function refreshImpact(onlyPid){
   if (!S.mcp || S.impactBusy) return;
   S.impactBusy = true; render();
@@ -1173,7 +1270,7 @@ async function refreshImpact(onlyPid){
     for (const [pid, xs] of byP) {
       const p = partners().find(q => q.id === pid); if (!p) continue;
       try {
-        const first = xs.map(addDayOf).sort()[0];
+        const first = xs.map(eventDay).sort()[0];
         const start = [shiftDay(first, -IMPACT_BEFORE), shiftDay(yest, -IMPACT_MAX_DAYS)].sort()[1];
         const names = [...new Set(xs.flatMap(x => [x.domain, "www." + x.domain]))];
         const day = {}; // domain -> date -> [rq, im, rev]
@@ -1188,12 +1285,12 @@ async function refreshImpact(onlyPid){
         }
         const out = {};
         for (const x of xs) {
-          const a = addDayOf(x), dd = day[x.domain] || {}, sum = (from, to) => { const t = [0,0,0]; for (const [dt, v] of Object.entries(dd)) if (dt >= from && dt <= to) { t[0] += v[0]; t[1] += v[1]; t[2] += v[2]; } return t.map((n,k) => k === 2 ? Math.round(n*100)/100 : n); };
-          const bFrom = [shiftDay(a, -IMPACT_BEFORE), start].sort()[1], nowFrom = [a, shiftDay(yest, -6)].sort()[1];
+          const ev = eventDay(x), a = isRem(x) ? shiftDay(ev, 1) : ev, dd = day[x.domain] || {}, sum = (from, to) => { const t = [0,0,0]; for (const [dt, v] of Object.entries(dd)) if (dt >= from && dt <= to) { t[0] += v[0]; t[1] += v[1]; t[2] += v[2]; } return t.map((n,k) => k === 2 ? Math.round(n*100)/100 : n); };
+          const bFrom = [shiftDay(ev, -IMPACT_BEFORE), start].sort()[1], nowFrom = [a, shiftDay(yest, -6)].sort()[1];
           const firstReq = Object.keys(dd).filter(dt => dt >= a && dd[dt][0] > 0).sort()[0] || "";
-          out[x.domain] = {add:a, b:sum(bFrom, shiftDay(a, -1)), bd:Math.max(0, dayDiff(bFrom, a)), s:sum(a, yest), sd:Math.max(0, dayDiff(a, yest) + 1), n:sum(nowFrom, yest), nd:Math.max(0, dayDiff(nowFrom, yest) + 1), first:firstReq};
+          out[x.domain] = {add:ev, kind:isRem(x) ? "rem" : "add", b:sum(bFrom, shiftDay(ev, -1)), bd:Math.max(0, dayDiff(bFrom, ev)), s:sum(a, yest), sd:Math.max(0, dayDiff(a, yest) + 1), n:sum(nowFrom, yest), nd:Math.max(0, dayDiff(nowFrom, yest) + 1), first:firstReq};
         }
-        const doc = {partner:pid, readAt:new Date().toISOString(), end:yest, rows:out};
+        const doc = {partner:pid, sig:impactSig(p), readAt:new Date().toISOString(), end:yest, rows:out};
         await S.db.doc(`impact/${pid}`).set(doc); S.impact[pid] = doc; done.push(p.name);
       } catch (e) { failed.push(`${p.name}: ${mcpMsg(e)}`); }
     }
@@ -1202,23 +1299,26 @@ async function refreshImpact(onlyPid){
   } catch (e) { toast("Couldn't read OVP (" + mcpMsg(e) + ").", "error"); }
   finally { S.impactBusy = false; render(); }
 }
+const ADD_ST = {live:"Live", noimp:"Requests, no imps", fresh:"Waiting for requests", follow:"Follow up", unread:"Not read yet", stopped:"Stopped", still:"Still sending", wait:"Waiting for data", unmarked:"Unmarked"};
 /* One row per pair, with the numbers ready for the view, export and backup. */
 function impactRows(){
   const dom = new Map(domainRows().map(r => [r.d, r])), names = new Map(partners().map(p => [p.id, p.name]));
-  const per = (v, n) => n > 0 ? v / n : null;
+  const per = (v, n) => n > 0 ? v / n : null, days = followDays();
   return addPairs().map(x => {
-    const im = (S.impact[x.partner] && S.impact[x.partner].rows[x.domain]) || null, r = dom.get(x.domain);
-    const o = {id:x.id, domain:x.domain, partner:x.partner, partnerName:names.get(x.partner) || x.partnerName, acct:r ? r.acct : "", net:r ? r.net : 0, add:addDayOf(x), by:x.addedByName || x.byName || "", removed:x.status !== "added", removedAt:x.removedAt || (x.status !== "added" ? x.at : ""), gs:!!x.gs, read:!!im};
+    const rem = isRem(x), im0 = (S.impact[x.partner] && S.impact[x.partner].rows[x.domain]) || null, r = dom.get(x.domain);
+    /* Numbers read for another event (the domain was added, then removed) don't count for this one. */
+    const im = im0 && (im0.kind || "add") === (rem ? "rem" : "add") && im0.add === eventDay(x) ? im0 : null, end = (S.impact[x.partner] || {}).end || "";
+    const o = {id:x.id, m:x, rem, domain:x.domain, partner:x.partner, partnerName:names.get(x.partner) || x.partnerName, acct:r ? r.acct : "", net:r ? r.net : 0, add:eventDay(x), by:(rem ? x.byName : x.addedByName || x.byName) || "", removed:x.status !== "added", removedAt:x.removedAt || (x.status !== "added" ? x.at : ""), gs:!!x.gs, read:!!im};
     if (im) Object.assign(o, {bRq:per(im.b[0], im.bd), nRq:per(im.n[0], im.nd), bRev:per(im.b[2], im.bd), nRev:per(im.n[2], im.nd), bIm:per(im.b[1], im.bd), nIm:per(im.n[1], im.nd), sRev:im.s[2], sRq:im.s[0], sIm:im.s[1], sd:im.sd, nd:im.nd, first:im.first});
     o.dRev = o.nRev != null ? o.nRev - (o.bRev || 0) : null;
-    o.st = o.removed ? "Removed" : !im ? "Not read yet" : o.nIm > 0 ? "Live" : o.nRq > 0 ? "Requests, no imps" : "No requests yet";
+    o.st = rem ? (!im || !im.nd ? ADD_ST.wait : o.nRq > 0 ? ADD_ST.still : ADD_ST.stopped) : o.removed ? ADD_ST.unmarked : !im ? ADD_ST.unread : o.nIm > 0 ? ADD_ST.live : o.nRq > 0 ? ADD_ST.noimp : dayDiff(o.add, end) >= days ? ADD_ST.follow : ADD_ST.fresh;
     return o;
   });
 }
 /* Backup sheet (team drive): "Allow list adds" is an append-only log of every mark; "Allow list impact" is rewritten on each refresh. */
 const BK_ADDS = "Allow list adds", BK_IMPACT = "Allow list impact";
 const BK_ADDS_HEAD = ["Key","Domain","Partner","Allow lists","Status","Added on","Added by","Removed on","Marked by","Marked at"];
-const BK_IMPACT_HEAD = ["Domain","Partner","Account","Added on","Added by","Status","Requests/day before","Requests/day now","Impressions/day before","Impressions/day now","Revenue/day before","Revenue/day now","Change in revenue/day","Revenue since added","Days since added","First requests","Read up to"];
+const BK_IMPACT_HEAD = ["Domain","Partner","Account","Added or removed on","By","Status","Requests/day before","Requests/day now","Impressions/day before","Impressions/day now","Revenue/day before","Revenue/day now","Change in revenue/day","Revenue since","Days since","First requests","Read up to"];
 function backupSheet(){ const b = S.settings && S.settings.backupSheet; return b && b.sheetId ? b.sheetId : null; }
 function sheetIdFrom(v){ const m = String(v||"").match(/\/d\/([A-Za-z0-9_-]{20,})/); return m ? m[1] : String(v||"").trim(); }
 async function bkHeader(tab, head){
@@ -1230,7 +1330,7 @@ async function backupAdds(docs){
   if (!backupSheet() || !S.mcp || !docs.length) return false;
   await bkHeader(BK_ADDS, BK_ADDS_HEAD);
   const names = new Map(partners().map(p => [p.id, p.name]));
-  await gdaCall("append_values", {spreadsheetId:backupSheet(), range:`'${BK_ADDS}'!A1`, values:docs.map(x => [x.id, x.domain, names.get(x.partner) || x.partnerName, (x.lists||[]).join(", "), x.status === "added" ? "Added" : "Removed", String(x.addedAt || (x.status === "added" ? x.at : "")).slice(0,10), x.addedByName || (x.status === "added" ? x.byName || "" : ""), String(x.removedAt || "").slice(0,10), x.byName || "", x.at])});
+  await gdaCall("append_values", {spreadsheetId:backupSheet(), range:`'${BK_ADDS}'!A1`, values:docs.map(x => [x.id, x.domain, names.get(x.partner) || x.partnerName, (x.lists||[]).join(", "), x.status === "added" ? (x.undone ? "Added (removal undone)" : "Added") : isRem(x) ? "Removed from allow list" : x.status === "none" ? "Removal undone" : "Unmarked", String(x.addedAt || (x.status === "added" ? x.at : "")).slice(0,10), x.addedByName || (x.status === "added" ? x.byName || "" : ""), String(x.removedAt || "").slice(0,10), x.byName || "", x.at])});
   for (const d of docs) await S.db.doc(`wl/${d.id}`).update({gs:true});
   return true;
 }
@@ -1331,10 +1431,10 @@ function IgnoreModal(){
 /* ============================ export ============================ */
 async function exportRows(p, rows, label){
   if (!S.downloads || typeof XLSX === "undefined") return;
-  const aoa = [["Domain","Account","Opportunity","Owner","Missing mandatory ads.txt line(s)","Missing rebroadcasting line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads"]];
-  for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, o ? o.title : (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), missingRebroadcast(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? ""]); }
+  const aoa = [["Domain","Account","Opportunity","Owner","Missing mandatory ads.txt line(s)","Missing rebroadcasting line(s)","Ads.txt URL","Ads","Approval","Approval detail","Ad Requests","Impressions","Partner Revenue","Network Revenue","Player Loads","Allow list"]];
+  for (const r of rows) { const o = OPP[r.opv]; aoa.push([r.d, r.acct, oppText(r) || (r.ign ? "Ignored" : ""), o ? o.owner : "", missingLines(p.id, r.d).join(" | "), missingRebroadcast(p.id, r.d).join(" | "), "https://" + r.d + "/ads.txt", ADS[r.ads][0], AP[r.ap][0], apTooltip(p.id, r), r.rq, r.im, Math.round(r.rev*100)/100, Math.round(r.net*100)/100, r.pl ?? "", r.al ? allowText(r.al)[0] : ""]); }
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13}];
+  ws["!cols"] = [{wch:32},{wch:26},{wch:28},{wch:22},{wch:48},{wch:48},{wch:34},{wch:20},{wch:16},{wch:40},{wch:13},{wch:12},{wch:14},{wch:15},{wch:13},{wch:24}];
   XLSX.utils.book_append_sheet(wb, ws, p.name.replace(/[\\/?*\[\]:]/g,"").slice(0,31));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Partner",p.name],["Filters",label||"None"],["Rows",rows.length],["Window",fmtWindow(S.run.window)],["Run",S.run.createdAt]]), "Filters");
   await saveFile(`${safeName(p.name)}_${safeName(label||"all")}_${S.run.window.end}.xlsx`, new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"})), rows.length);
@@ -1382,7 +1482,7 @@ function sourceText(p){
   const a = p.approval;
   if (a.mode === "not_required") return "Not required";
   if (isSheet(a.mode)) return `Google Sheet "${a.tab}" (https://docs.google.com/spreadsheets/d/${a.sheetId}), column ${a.domainCol}${a.mode === "gsheet" ? ", status column " + a.statusCol : ", on list = Rejected"}`;
-  const m = S.approvals[p.id] && S.approvals[p.id]._meta;
+  const m = S.approvals[upId(p)] && S.approvals[upId(p)]._meta;
   return m ? `${m.fileName}, uploaded ${fmtDate(m.uploadedAt)}` : "No file uploaded";
 }
 
@@ -1395,7 +1495,7 @@ function status(map, code, tip){
 }
 function sidebarItems(){
   return [
-    {label:"Actions", icon:"targeting", children:[{id:"overview", label:"Overview"}, {id:"new", label:"New domains"}, {id:"adds", label:"Added to allow list"}, {id:"ignored", label:"Ignored"}]},
+    {label:"Actions", icon:"targeting", children:[{id:"overview", label:"Overview"}, {id:"new", label:"New domains"}, {id:"adds", label:"Allow list changes"}, {id:"ignored", label:"Ignored"}]},
     {label:"Partners", icon:"demand", children:partners().map(p => ({id:"p-"+p.id, label:p.name}))},
     {label:"Setup", icon:"settings", children:[{id:"approvals", label:"Data sources"}, {id:"config", label:"Settings"}]}
   ];
@@ -1412,7 +1512,7 @@ function App(){
   else if (v.startsWith("p-")) { const p = partners().find(x => "p-"+x.id === v); title = p ? p.name : "Unknown partner"; if (p) sub = runLine(p.id); body = p ? PartnerView(p) : h(E.EmptyState, {title:"Unknown partner", action:h(E.LinkButton, {onClick:()=>go("overview")}, "Back to overview")}); }
   else if (v === "accounts") { title = "Accounts"; body = AccountsView(); }
   else if (v === "ignored") { title = "Ignored"; body = IgnoredView(); }
-  else if (v === "adds") { title = "Added to Allow List"; body = AddsView(); }
+  else if (v === "adds") { title = "Allow List Changes"; body = AddsView(); }
   else if (v === "new") { title = "New Domains"; body = NewDomainsView(); }
   else if (v === "approvals") { title = "Data Sources"; body = ApprovalsView(); }
   else if (v === "config") { title = "Settings"; body = ConfigView(); }
@@ -1474,7 +1574,7 @@ const staleOf = k => { const v = S.run && S.run.sources && S.run.sources[k]; ret
 function sourceIssues(){
   const r = S.run, s = r.sources || {}, out = [];
   for (const [k, v] of Object.entries(s)) if (v && v.ok === false) out.push(`${srcName(k)}: ${v.msg || "failed"}`); else if (v && v.stale) out.push(`${srcName(k)}: ${staleText(v)}`);
-  for (const p of partners()) if (isUpload(p.approval.mode)) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(`${p.name}: no approval file`); else if (m && daysAgo(m.uploadedAt) > 14) out.push(`${p.name} file is ${daysAgo(m.uploadedAt)} days old`); }
+  for (const p of partners()) if (isUpload(p.approval.mode) && !p.approval.sameAs) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(`${p.name}: no approval file`); else if (m && daysAgo(m.uploadedAt) > 14) out.push(`${p.name} file is ${daysAgo(m.uploadedAt)} days old`); }
   return out;
 }
 function Freshness(){
@@ -1520,10 +1620,10 @@ function OverviewView(){
   const t = thresholds(), all = partners();
   const stats = all.map((p, order) => {
     const rows = oppRows(p.id).filter(visible), cnt = {}; for (const k of OPP_ORDER) cnt[k] = 0;
-    let ign = 0, rev = 0, present = 0, inWl = 0, adsOkd = 0;
-    for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; if (r.rq > 0) present++; rev += r.rev; if (r.opv === "OP_CONN" && wlOf(r.d, p.id)) inWl++; if (r.opv === "OP_ADS" && AP_OK.has(r.ap)) adsOkd++; }
+    let ign = 0, rev = 0, present = 0, adsOkd = 0; const wait = {};
+    for (const r of rows) { if (r.opv) cnt[r.opv]++; if (r.ign) ign++; if (r.rq > 0) present++; rev += r.rev; if (r.wait) wait[r.op] = (wait[r.op] || 0) + 1; if (r.opv === "OP_ADS" && AP_OK.has(r.ap)) adsOkd++; }
     const sum = sec => OPP_ORDER.filter(k => OPP[k].sec === sec).reduce((a, k) => a + cnt[k], 0);
-    return {p, order, rows, cnt, ign, rev, present, inWl, adsOkd, cov: rows.length ? present / rows.length : 0, opp:sum("opp"), opt:sum("opt"), gaps:dataGaps(p)};
+    return {p, order, rows, cnt, ign, rev, present, wait, adsOkd, cov: rows.length ? present / rows.length : 0, opp:sum("opp"), opt:sum("opt"), gaps:dataGaps(p)};
   });
   /* Partner search and filters */
   const q = S.ovQ.trim().toLowerCase(), fOp = ovVal("op"), fMode = ovVal("mode"), fData = ovVal("data");
@@ -1566,7 +1666,7 @@ const Facts = items => h("dl", {className:"ndr-facts", style:{margin:0}}, items.
 function PartnerCard(x, netTotal, t){
   const {p, cnt} = x, open = () => openFiltered(p.id);
   const help = k => oppHelp(k) + (k === "OP_REJ" ? ` (over $${int(t.rej)})` : k === "OP_HP" ? ` (over $${int(t.hp)})` : OPP[k].sec === "opt" ? ` (${int(t.opt)}+ requests)` : "");
-  const note = k => k === "OP_CONN" && x.inWl ? `${int(x.inWl)} in allow list` : k === "OP_ADS" && x.adsOkd && x.adsOkd < cnt[k] ? `${int(x.adsOkd)} approved` : "";
+  const note = k => k === "OP_CONN" && x.wait[k] ? `${int(x.wait[k])} added, waiting` : OPP[k].sec === "opt" && x.wait[k] ? `${int(x.wait[k])} removed` : k === "OP_ADS" && x.adsOkd && x.adsOkd < cnt[k] ? `${int(x.adsOkd)} approved` : "";
   const row = k => { const n = cnt[k], zero = !n;
     return h(zero ? "div" : "button", Object.assign({key:k, className:"ndr-row" + (zero ? " ndr-row--zero" : "")}, zero ? {} : {type:"button", "aria-label":`${OPP[k].title}: ${n} domains. ${help(k)}`, onClick:()=>openFiltered(p.id, "op", [OPP[k].title])}),
       h("span", {className:"ndr-row__label"}, OPP[k].title, h(E.Tooltip, {text:help(k)}, h(E.Icon, {name:"info", size:16, color:"var(--text-placeholder)"}))),
@@ -1717,8 +1817,8 @@ function partnerDefs(p, rows){
   const present = (map, key) => Object.keys(map).filter(k => rows.some(r => r[key] === k)).map(k => map[k][0] || "No flag");
   return [
     {key:"account", label:"Account", plural:"Accounts", icon:"users", type:"list", options:accountList()},
-    {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...oppFor(p).map(k => OPP[k].title), "No opportunity", "Ignored"]},
-    {key:"wl", label:"Allow list", plural:"Allow list states", icon:"status", type:"list", options:["Marked as added", "Not marked"]},
+    {key:"op", label:"Opportunity", plural:"Opportunities", icon:"status", type:"list", options:[...oppFor(p).map(k => OPP[k].title), WAIT.add, WAIT.rem, "No opportunity", "Ignored"]},
+    {key:"wl", label:"Allow list", plural:"Allow list states", icon:"status", type:"list", options:WL_LABELS},
     {key:"ads", label:"Ads.txt", plural:"Ads.txt statuses", icon:"status", type:"list", options:present(ADS, "ads")},
     ...(ll.length > 1 && ml.length ? [lineDef("missl", "Missing mandatory line", "Mandatory lines", ml), lineDef("hasl", "Has mandatory line", "Mandatory lines", ml)] : []),
     ...(rl.length ? [lineDef("missr", "Missing rebroadcasting line", "Rebroadcasting lines", rl), lineDef("hasr", "Has rebroadcasting line", "Rebroadcasting lines", rl)] : []),
@@ -1727,7 +1827,9 @@ function partnerDefs(p, rows){
       {key:"fl", label:"Flag", plural:"Flags", icon:"status", type:"list", options:present(FL, "fl")}] : [])
   ];
 }
-function labelOf(key, r){ return key === "wl" ? (r.wl ? "Marked as added" : "Not marked") : key === "op" ? (r.ign ? "Ignored" : r.opv ? OPP[r.opv].title : "No opportunity") : key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
+const WL_LABELS = ["In allow list", "Marked, not in list", "Confirmed removed", "Not in allow list"];
+const wlLabel = al => al.in ? WL_LABELS[0] : al.how === "gone" ? WL_LABELS[1] : al.how === "removed" ? WL_LABELS[2] : WL_LABELS[3];
+function labelOf(key, r){ return key === "wl" ? wlLabel(r.al) : key === "op" ? (r.ign ? "Ignored" : r.opv ? OPP[r.opv].title : r.wait ? WAIT[r.wait] : "No opportunity") : key === "ads" ? ADS[r.ads][0] : key === "ap" ? AP[r.ap][0] : key === "cn" ? CN[r.cn][0] : (r.fl ? FL[r.fl][0] : "No flag"); }
 function passFilters(r, fs, q, pid){
   for (const f of fs) {
     if (f.key === "account" || !f.value || !f.value.length) continue;
@@ -1742,12 +1844,12 @@ function PartnerView(p){
   const comp = computed(); const c = comp[p.id];
   const fs = S.filters[p.id] || [];
   const filtersWithAcct = (S.accounts.length ? [{key:"account", operator:"Any of these", value:S.accounts}] : []).concat(fs.filter(f => f.key !== "account"));
-  let rows = oppRows(p.id).map(r => { const m = wlOf(r.d, p.id); return m ? Object.assign({}, r, {wl:m}) : r; }).filter(r => visible(r) && passFilters(r, fs, S.search[p.id], p.id));
+  let rows = oppRows(p.id).filter(r => visible(r) && passFilters(r, fs, S.search[p.id], p.id));
   const s = summarize(rows);
   const cols = [
     {key:"d", label:"Domain", sortable:true, render:r => r.group ? h(E.Text, {variant:"strong"}, r.d) : h(E.LinkButton, {onClick:()=>{ S.drawer = {d:r.d, pid:p.id}; render(); }}, r.d)},
     {key:"acct", label:"Account", sortable:true, maxWidth:240},
-    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)).padStart(2, "0") : r.ign ? "98" : "99", render:r => r.group ? r.opTxt : r.opv ? h(E.Tooltip, {text:oppHelp(r.opv) + (r.wl ? ` Marked as added to the allow list by ${r.wl.byName || "someone"} on ${fmtDate(r.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[r.opv].tone || "info"}, OPP[r.opv].title + (r.wl && r.opv === "OP_CONN" ? " · in allow list" : "")))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"},
+    {key:"opv", label:"Opportunity", sortable:true, sortValue:r => r.opv ? String(OPP_ORDER.indexOf(r.opv)).padStart(2, "0") : r.wait ? "97" : r.ign ? "98" : "99", render:r => r.group ? r.opTxt : r.opv || r.wait ? h(E.Tooltip, {text:oppTip(r)}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:r.still ? "error" : r.opv ? OPP[r.opv].tone || "info" : "info"}, oppText(r)))) : r.ign ? h(E.Tooltip, {text:`Ignored by ${r.ign.byName || "someone"}: ${r.ign.reason}${r.ign.note ? " · " + r.ign.note : ""} (until ${String(r.ign.expires).slice(0,10)})`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, "Ignored"))) : "--"},
     {key:"ads", label:"Ads.txt", sortable:true, sortValue:r => ADS[r.ads] ? ADS[r.ads][0] : "", render:r => r.group ? r.adsTxt : status(ADS, r.ads, r.ads === "NU" ? (crawlIndex().error[r.d] || "") : r.ads === "N" ? "Mandatory line missing: " + missingLines(p.id, r.d).join(" · ") : "")},
     {key:"ap", label:"Approval", sortable:true, sortValue:r => AP[r.ap] ? AP[r.ap][0] : "", render:r => r.group ? r.apTxt : status(AP, r.ap, apTooltip(p.id, r))},
     {key:"cn", label:"Connection", sortable:true, sortValue:r => CN[r.cn] ? CN[r.cn][0] : "", render:r => r.group ? r.cnTxt : status(CN, r.cn)},
@@ -1763,12 +1865,13 @@ function PartnerView(p){
     {key:"miss", label:"Missing mandatory line", maxWidth:360, render:r => r.group ? "" : (missingLines(p.id, r.d).join(" · ") || status(ADS, r.ads))},
     {key:"missrb", label:"Missing rebroadcasting line", maxWidth:360, render:r => r.group ? "" : (missingRebroadcast(p.id, r.d).join(" · ") || "--")});
   cols.push({key:"mix", label:"Status codes", maxWidth:260, sortable:true, sortValue:r => r.mix ? mixSum(r.mix, "55", "64") : -1, render:r => r.group || !r.mix ? (r.group ? "" : "--") : h(E.Tooltip, {text:Object.entries(r.mix).sort((a,b)=>b[1]-a[1]).map(([c,v]) => `${c} (${v}%): ${(MG_CODES.find(x => x[0] === c) || [0, "Not in Magnite's docs"])[1]}`).join("  ·  ")}, h("span", {tabIndex:0, style:{cursor:"help"}}, Object.entries(r.mix).filter(([,v]) => v >= 0.5).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([c,v]) => `${c} ${Math.round(v)}%`).join(" · ")))});
-  cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.wl ? "1" + r.wl.at : "0", render:r => r.group ? "" : r.wl ? h(E.Tooltip, {text:`Marked by ${r.wl.byName || "someone"}, ${fmtDate(r.wl.at)}. Still listed until requests show up.`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:"info"}, "Marked as added"))) : h("span", {style:{color:"var(--text-muted)"}}, "Not marked")});
+  cols.push({key:"wlc", label:"Allow list", sortable:true, sortValue:r => r.al ? wlLabel(r.al) + allowText(r.al)[0] : "", render:r => { if (r.group) return ""; const [t, tone, tip] = allowText(r.al); return h(E.Tooltip, {text:tip}, h("span", {tabIndex:0, style:{cursor:"help"}}, tone ? h(E.StatusText, {status:tone}, t) : h("span", {style:{color:"var(--text-muted)"}}, t))); }});
   const opF0 = fs.find(f => f.key === "op" && f.value && f.value.length === 1 && !(f.operator||"").startsWith("None"));
   const opKey0 = opF0 ? OPP_ORDER.find(k => OPP[k].title === opF0.value[0]) : null;
   const extra = new Set((opKey0 && OPP_EXTRA[opKey0]) || []);
   if (lineFilterOn(fs, true)) extra.add("miss");
   if (lineFilterOn(fs, false)) extra.add("missrb");
+  if (fs.some(f => f.key === "wl" && f.value && f.value.length) || fs.some(f => f.key === "op" && f.value && f.value.some(v => v === WAIT.add || v === WAIT.rem))) extra.add("wlc");
   if (p.approval.mode === "statuscode") extra.add("mix");
   const hiddenCols = (S.legacy ? [] : ["cn", "resp", "fl"]).concat(["miss", "missrb", "mix", "wlc"].filter(k => !extra.has(k)));
   let tableRows = rows;
@@ -1810,7 +1913,7 @@ function PartnerView(p){
 }
 function CodeGlossary(p){
   const k = codeRules(p), seen = {};
-  for (const v of Object.values(S.dists[p.id] || {})) for (const x of String(v).split(",")) { const c = x.split(":")[0]; if (c && !MG_KNOWN.has(c)) seen[c] = (seen[c] || 0) + 1; }
+  for (const v of Object.values(S.dists[upId(p)] || {})) for (const x of String(v).split(",")) { const c = x.split(":")[0]; if (c && !MG_KNOWN.has(c)) seen[c] = (seen[c] || 0) + 1; }
   const rule = {"Fix setup":`${k.setup}%+`, "Fix ads.txt line":`${k.ads}%+`, "Submit for approval":`${k.url}%+ (15 and 63 together)`, "Check traffic quality":`${k.bots}%+ (17, 18, 62 together)`, "Escalate throttling":`${k.thr}%+ (55 and 64 together), Network revenue over $${int(thresholds().hp)}`, "Rejected":"Any share"};
   const rows = MG_CODES.map(([c, m, a0]) => { const a = k.rej.has(c) ? "Rejected" : a0; return {id:c, c, m, a, when:rule[a] || ""}; })
     .concat(Object.entries(seen).sort((a,b)=>b[1]-a[1]).map(([c, n]) => ({id:c, c, m:`Not in Magnite's docs (${n} domain${n === 1 ? "" : "s"}).`, a:"Needs review", when:"Only when it's the top code"})));
@@ -1828,12 +1931,20 @@ function copyText(text, okMsg){
 }
 /* Copy first (while the page has focus), then open the allow list in a new tab. */
 function copyAndOpen(rows, list, remove){
-  copyText(rows.map(r => r.d).join("\n"), remove ? `Copied ${int(rows.length)} domains. Remove them from allow list ${list.id}.` : `Copied ${int(rows.length)} domains. Paste them into allow list ${list.id}, then tick them here and Mark as added.`);
+  copyText(rows.map(r => r.d).join("\n"), remove ? `Copied ${int(rows.length)} domains. Remove them from allow list ${list.id}, then tick them here and Confirm removed.` : `Copied ${int(rows.length)} domains. Paste them into allow list ${list.id}, then tick them here and Mark as added.`);
   window.open(ALLOW.url(list.id), "_blank", "noopener");
 }
 function copySummary(p, rows, k){
   const head = ({MG_SETUP:"domains getting status code 16 (no setup for these IDs)", MG_THR:"domains where most requests are throttled (codes 55, 64)", MG_IVT:"domains with requests dropped as bots or invalid traffic (codes 17, 18, 62)"})[k] || "domains sending requests with 0 impressions";
   copyText([`${p.name}: ${head} (${fmtWindow(S.run.window)})`, ...rows.map(r => `${r.d}: ${int(r.rq)} requests, ${int(r.im)} impressions, ${money(r.net)} Network revenue${r.mix ? ", status codes " + mixText(r.mix) : ""}`)].join("\n"), `Copied a summary of ${int(rows.length)} domains`);
+}
+/* Which list files Connect was checked against, with the way to upload a missing or old one. */
+function openLists(){ go("approvals"); setTimeout(() => { const el = document.getElementById("ndr-lists"); if (el) el.scrollIntoView({block:"start"}); }, 80); }
+function listNote(p){
+  const ids = partnerAllow(p).map(x => x.id), files = ids.map(id => S.lists[id]).filter(Boolean); if (!ids.length) return null;
+  const old = files.map(f => f.asOf).sort()[0], age = old ? daysAgo(old) : 0, miss = ids.length - files.length;
+  const text = !files.length ? "Not checked against the real allow list yet." : `Checked against the list file of ${shortDay(old)}${miss ? `, ${miss} of ${ids.length} lists not uploaded` : age > 14 ? `, ${age} days old` : ""}.`;
+  return h("span", {style:{color:"var(--text-muted)", fontSize:13}}, text, miss || age > 14 ? " " : "", (miss || age > 14) && S.canWrite !== false ? h(E.LinkButton, {onClick:openLists}, files.length && !miss ? "Upload a newer file" : "Upload list file") : null);
 }
 function ActionCard(p, k, rows, selRows, s, label, mgGroup){
   const n = selRows.length, use = n ? selRows : rows, none = !use.length, lbl = n ? (label ? label + " selected" : "selected") : label;
@@ -1845,14 +1956,17 @@ function ActionCard(p, k, rows, selRows, s, label, mgGroup){
     lists.map(x => ({label:`Allow list ${x.id}${x.label ? " · " + x.label : ""}`, icon:"link", onClick:()=>copyAndOpen(use, x, remove)})));
   else if (allowAct) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, title:"No allow list found for this partner. Set it in Settings.", onClick:()=>copyDomains(use)}, "Copy domains");
   else if (["OP_HP","MG_SETUP","MG_THR","MG_IVT"].includes(k)) primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copySummary(p, use, k)}, "Copy summary for partner");
+  else if (k === "OP_WL") primary = h(E.Button, {variant:"primary", size:"sm", icon:"duplicate", disabled:none, onClick:()=>copyDomains(use)}, "Copy domains");
   else primary = h(E.Button, {variant:"primary", size:"sm", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)}, (k ? ({OP_ADS:"Export for AdOps", MG_ADS:"Export for AdOps", OP_APPR:"Export submission list", OP_REJ:"Export for manual approval"})[k] : "Export") + " (.xlsx)");
   if (k === "OP_CONN") primary = h(E.Tooltip, {text:"FYI: domains on dedicated tags go to their dedicated allow list, not the default."}, h("span", {style:{display:"inline-flex"}}, primary));
   const xlsxIsPrimary = !k || ["OP_ADS","MG_ADS","OP_APPR","OP_REJ"].includes(k);
-  const marked = selRows.filter(r => r.wl);
+  const marked = selRows.filter(r => r.al.mark), undo = selRows.filter(r => r.al.rem).map(r => r.al.rem), opt = !!k && OPP[k].sec === "opt";
   const B = (it) => it && h(E.Button, {key:it.label, variant:it.variant || "secondary", size:"sm", icon:it.icon, disabled:it.disabled, title:it.title, onClick:it.onClick}, it.label);
-  const copyIsPrimary = allowAct && !lists.length;
+  const copyIsPrimary = k === "OP_WL" || (allowAct && !lists.length);
   const more = [
-    k === "OP_CONN" || (!k && n) ? {label:n ? `Mark ${n} as added` : "Mark as added", title:n ? "Mark the selected domains as added to the allow list" : "Tick rows first", icon:"check", disabled:!n || ro, onClick:()=>markAllowList(p, selRows, true)} : null,
+    k === "OP_CONN" || (!k && n && !mgGroup) ? {label:n ? `Mark ${n} as added` : "Mark as added", title:n ? "Mark the selected domains as added to the allow list" : "Tick rows first", icon:"check", disabled:!n || ro, onClick:()=>markAllowList(p, selRows, true)} : null,
+    opt ? {label:n ? `Confirm ${n} removed` : "Confirm removed", title:n ? "The selected domains were removed from the allow list" : "Tick the domains you removed first", icon:"check", disabled:!n || ro, onClick:()=>confirmRemoved(p, selRows)} : null,
+    undo.length ? {label:`Undo ${undo.length} removal${undo.length === 1 ? "" : "s"}`, title:"They weren't removed after all", icon:"restart", variant:"ghost", disabled:ro, onClick:()=>undoRemoved(p, undo)} : null,
     marked.length ? {label:`Unmark ${marked.length}`, title:"Remove the allow-list mark", icon:"restart", variant:"ghost", disabled:ro, onClick:()=>markAllowList(p, marked, false)} : null,
     copyIsPrimary ? null : {label:"Copy domains", icon:"duplicate", disabled:none, onClick:()=>copyDomains(use)},
     xlsxIsPrimary ? null : {label:"Export .xlsx", icon:"download", disabled:none || !S.downloads, onClick:()=>exportRows(p, use, lbl)},
@@ -1865,7 +1979,7 @@ function ActionCard(p, k, rows, selRows, s, label, mgGroup){
     h("div", {className:"ndr-actbar"},
       h(E.Stack, {direction:"column", gap:100},
         h(E.Text, {variant:"strong"}, title),
-        k ? Txt("muted", OPP[k].short) : mgLinks),
+        k ? Txt("muted", OPP[k].short) : mgLinks, k === "OP_CONN" || k === "OP_WL" ? listNote(p) : null),
       h("div", {className:"ndr-actbar__acts"},
         n ? h("span", {className:"ndr-actbar__sel"}, `${int(n)} selected`, h(E.LinkButton, {onClick:()=>{ S.sel[p.id] = []; render(); }}, "Clear")) : null,
         primary, ...more)));
@@ -1905,9 +2019,8 @@ function NewDomainsView(){
   const idx = {}; for (const p of ps) { idx[p.id] = new Map(); for (const r of oppRows(p.id)) idx[p.id].set(r.d, r); }
   const cell = (p, r) => {
     const x = idx[p.id].get(r.d); if (!x) return h(E.Tooltip, {text:"No Network requests in the latest 7-day run window"}, h("span", {tabIndex:0, style:{color:"var(--text-muted)"}}, "--"));
-    const m = wlOf(r.d, p.id);
     if (x.rq > 0) return h(E.StatusText, {status: x.im > 0 ? "success" : "warning"}, x.im > 0 ? "Live" : "Requests, 0 imps");
-    if (x.opv) return h(E.Tooltip, {text:oppHelp(x.opv)}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[x.opv].tone || "info"}, OPP[x.opv].title + (m ? " · in allow list" : ""))));
+    if (x.opv || x.wait) return h(E.Tooltip, {text:oppTip(x)}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:x.opv ? OPP[x.opv].tone || "info" : "info"}, oppText(x))));
     if (x.ign) return h(E.StatusText, {}, "Ignored");
     return h(E.StatusText, {}, `${AP[x.ap][0]}, ${ADS[x.ads][0] === "Yes" ? "ads.txt in" : "no ads.txt"}`);
   };
@@ -1944,7 +2057,7 @@ async function exportNew(rows){
   if (typeof XLSX === "undefined") return;
   const ps = partners();
   const aoa = [["Domain","Account","First request","Requests (30 days)","Network revenue (30 days)","Player loads (7 days)", ...ps.map(p => p.name)]];
-  for (const r of rows) aoa.push([r.d, r.acct, r.first, r.req, r.rev, r.pl ?? "", ...ps.map(p => { const x = oppRows(p.id).find(y => y.d === r.d); return !x ? "Not in 7-day data" : x.rq > 0 ? (x.im > 0 ? "Live" : "Requests, 0 imps") : x.opv ? OPP[x.opv].title : `${AP[x.ap][0]} / ads.txt ${ADS[x.ads][0]}`; })]);
+  for (const r of rows) aoa.push([r.d, r.acct, r.first, r.req, r.rev, r.pl ?? "", ...ps.map(p => { const x = oppRows(p.id).find(y => y.d === r.d); return !x ? "Not in 7-day data" : x.rq > 0 ? (x.im > 0 ? "Live" : "Requests, 0 imps") : x.opv || x.wait ? oppText(x) : `${AP[x.ap][0]} / ads.txt ${ADS[x.ads][0]}`; })]);
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "New domains");
   await saveFile(`New_domains_${S.parts.newdoms.window.end}.xlsx`, new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"})), rows.length);
 }
@@ -1979,59 +2092,63 @@ function IgnoredView(){
 
 /* ---------- added to allow list: what each add did for that partner (actual OVP numbers) ---------- */
 function AddsView(){
-  const all = impactRows();
+  const all = impactRows(), rem = S.addsF === "Removed";
   const reads = Object.values(S.impact).map(x => x.readAt).sort(), oldest = reads[0], end = Object.values(S.impact).map(x => x.end).sort().pop();
-  const stale = all.some(o => !o.read) || !oldest || daysAgo(oldest) >= 1;
+  const stale = partners().some(p => S.impact[p.id] && S.impact[p.id].sig !== impactSig(p)) || all.some(o => !o.read && o.st !== ADD_ST.unmarked && !(o.rem && o.add >= dayStr(new Date()))) || !oldest || daysAgo(oldest) >= 1;
   if (stale && S.impactLoaded && !S._impactAuto && S.mcp && S.canWrite !== false && all.length) { S._impactAuto = true; setTimeout(() => refreshImpact(), 0); }
-  const pNames = [...new Set(all.map(o => o.partnerName))].sort();
+  const pNames = [...new Set(all.map(o => o.partnerName))].sort(), inTab = o => S.addsF === "All" || rem === o.removed;
+  const stOpts = Object.values(ADD_ST).filter(t => all.some(o => inTab(o) && o.st === t)), st = stOpts.includes(S.addsS) ? S.addsS : "All statuses";
   const q = S.addsQ.toLowerCase();
-  const list = all.filter(o => (S.addsF === "All" || (S.addsF === "Removed") === o.removed) && (S.addsP === "All partners" || o.partnerName === S.addsP) && (S.addsS === "All statuses" || o.st === S.addsS) && (!q || o.domain.includes(q) || o.acct.toLowerCase().includes(q)));
-  const act = list.filter(o => !o.removed && o.read);
-  const tot = k => act.reduce((a, o) => a + (o[k] || 0), 0);
-  const unsynced = S.wl.filter(x => !x.gs).length, bk = backupSheet();
+  const tab = all.filter(o => inTab(o) && (S.addsP === "All partners" || o.partnerName === S.addsP) && (!q || o.domain.includes(q) || o.acct.toLowerCase().includes(q)));
+  const list = tab.filter(o => st === "All statuses" || o.st === st);
+  const act = list.filter(o => o.read && (rem ? o.rem : !o.removed)), tot = k => act.reduce((a, o) => a + (o[k] || 0), 0), n = t => tab.filter(o => o.st === t).length;
+  const unsynced = S.wl.filter(x => !x.gs).length, bk = backupSheet(), ro = S.canWrite === false;
   const perDay = v => v == null ? "--" : money(v), perDayN = v => v == null ? "--" : int(Math.round(v));
   const head = (label, tip) => h(E.Tooltip, {text:tip}, h("span", {tabIndex:0, style:{cursor:"help", borderBottom:"1px dotted var(--border-strong)"}}, label));
-  const stTone = {"Live":"success", "Requests, no imps":"warning", "No requests yet":"error", "Removed":undefined, "Not read yet":undefined};
+  const stTone = {[ADD_ST.live]:"success", [ADD_ST.noimp]:"warning", [ADD_ST.follow]:"error", [ADD_ST.fresh]:"info", [ADD_ST.stopped]:"success", [ADD_ST.still]:"error", [ADD_ST.wait]:"info"};
+  const stTip = {[ADD_ST.follow]:`No requests ${followDays()} or more days after the add. Check that the supply tag is connected to the demand tag.`, [ADD_ST.fresh]:`Added less than ${followDays()} days ago`, [ADD_ST.still]:"Confirmed removed, but requests still go out", [ADD_ST.wait]:"Numbers start the day after the removal"};
+  const pick = t => { const c = n(t); return c ? h(E.LinkButton, {onClick:()=>{ S.addsS = st === t ? "All statuses" : t; render(); }}, int(c)) : "0"; };
+  const word = rem ? "removal" : "add", pById = new Map(partners().map(p => [p.id, p]));
   return h(E.Stack, {direction:"column", gap:500},
-    h(E.Grid, {min:170, gap:500},
-      h(E.MetricTile, {label:S.addsF === "Removed" ? "Domains removed" : "Domains added", value:int(list.filter(o => S.addsF === "Removed" || !o.removed).length)}),
-      h(E.MetricTile, {label:"Getting requests now", value:act.length ? int(act.filter(o => o.nRq > 0).length) : "--"}),
-      h(E.MetricTile, {label:"No requests yet", value:act.length ? int(act.filter(o => !(o.nRq > 0)).length) : "--"}),
+    h("div", {className:"ndr-tiles"},
+      h(E.MetricTile, {label:rem ? "Domains removed" : "Domains added", value:int(list.filter(o => rem ? o.rem : !o.removed).length)}),
+      h(E.MetricTile, {label:rem ? "Stopped" : "Getting requests now", value:rem ? pick(ADD_ST.stopped) : int(tab.filter(o => !o.removed && o.nRq > 0).length)}),
+      h(E.MetricTile, {label:rem ? "Still sending" : "Follow up", value:pick(rem ? ADD_ST.still : ADD_ST.follow)}),
       h(E.MetricTile, {label:"Revenue/day before", value:act.length ? money(tot("bRev")) : "--"}),
-      h(E.MetricTile, {label:"Revenue/day now", value:act.length ? money(tot("nRev")) : "--", delta: tot("bRev") > 0 ? Math.round((tot("nRev") / tot("bRev") - 1) * 1000) / 10 : undefined}),
-      h(E.MetricTile, {label:"Revenue since added", value:act.length ? money(tot("sRev")) : "--"})),
+      h(E.MetricTile, {label:"Revenue/day now", value:act.length ? money(tot("nRev")) : "--", delta: tot("bRev") >= 1 && tot("nRev") < tot("bRev") * 10 ? Math.round((tot("nRev") / tot("bRev") - 1) * 1000) / 10 : undefined})),
     h(E.FilterBar, {date:false, search:true, searchPlaceholder:"Search domain or account", searchValue:S.addsQ, onSearch:e => { S.addsQ = e && e.target ? e.target.value : ""; render(); }},
-      h(E.SegmentedControl, {items:["Added","Removed","All"], value:S.addsF, onChange:v => { S.addsF = v; render(); }}),
+      h(E.SegmentedControl, {items:["Added","Removed","All"], value:S.addsF, onChange:v => { S.addsF = v; S.addsS = "All statuses"; render(); }}),
       h(E.Select, {options:["All partners", ...pNames], value:S.addsP, width:200, onChange:v => { S.addsP = v; render(); }}),
-      h(E.Select, {options:["All statuses","Live","Requests, no imps","No requests yet","Not read yet"], value:S.addsS, width:180, onChange:v => { S.addsS = v; render(); }}),
-      h(E.Button, {variant:"secondary", size:"sm", icon:"restart", loading:S.impactBusy, disabled:!S.mcp || S.canWrite === false || !all.length, title:"Read OVP again by day for every added domain", onClick:()=>refreshImpact()}, "Refresh numbers"),
+      h(E.Select, {options:["All statuses", ...stOpts], value:st, width:190, onChange:v => { S.addsS = v; render(); }}),
+      h(E.Button, {variant:"secondary", size:"sm", icon:"restart", loading:S.impactBusy, disabled:!S.mcp || ro || !all.length, title:"Read OVP again by day for every domain here", onClick:()=>refreshImpact()}, "Refresh numbers"),
       h(E.Button, {variant:"secondary", size:"sm", icon:"download", disabled:!list.length || !S.downloads || typeof XLSX === "undefined", onClick:()=>exportAdds(list)}, "Export (.xlsx)"),
-      bk ? h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append marks that aren't in the backup sheet yet", onClick:backupAllAdds}, unsynced ? `Back up ${unsynced} to sheet` : "Backup is up to date") : h(E.LinkButton, {onClick:()=>go("config")}, "Set up the backup sheet"),
+      bk ? h(E.Button, {variant:"secondary", size:"sm", disabled:!S.mcp || !unsynced, title:"Append marks that aren't in the backup sheet yet", onClick:backupAllAdds}, unsynced ? `Back up ${unsynced} to sheet` : "Backup is up to date") : h(E.LinkButton, {onClick:()=>{ S.cfgTab = "Backup and view"; go("config"); }}, "Set up the backup sheet"),
       bk ? h(E.LinkButton, {href:`https://docs.google.com/spreadsheets/d/${bk}/edit`}, "Open backup sheet") : null),
-    Txt("muted", end ? `OVP for each partner on its own domains, read up to ${end} (UTC)${oldest ? ", " + fmtDate(oldest) : ""}. Before = the 7 days before the add. Now = the last 7 days since the add (fewer when added recently).` : (S.impactBusy ? "Reading OVP by day for every added domain" : "Not read yet")),
-    h(E.Table, {rows:list, minWidth:1500, density:"compact", caption:"Domains added to allow lists", defaultSort:{key:"dRev", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh",
-      empty:h(E.EmptyState, {icon:"info", title:"Nothing here"}, "Mark domains as added from a partner's Connect list; they stay here with their numbers."),
+    Txt("muted", end ? `OVP for each partner on its own domains, read up to ${end} (UTC)${oldest ? ", " + fmtDate(oldest) : ""}. Before = the 7 days before the ${word}. Now = the last 7 days since the ${word} (fewer when recent).` : (S.impactBusy ? "Reading OVP by day for every domain here" : "Not read yet")),
+    h(E.Table, {rows:list, minWidth:1500, density:"compact", caption:rem ? "Domains removed from allow lists" : "Domains added to allow lists", defaultSort:{key:"dRev", dir:"desc"}, pageSize:100, stickyHeader:true, maxHeight:"70vh",
+      empty:h(E.EmptyState, {icon:"info", title:"Nothing here"}, rem ? "Tick domains in a partner's Remove list and use Confirm removed. They stay here, so you can see that they stopped." : "Mark domains as added from a partner's Connect list; they stay here with their numbers."),
       columns:[
         {key:"domain", label:"Domain", sortable:true, render:o => h(E.LinkButton, {onClick:()=>{ S.drawer = {d:o.domain, pid:o.partner}; render(); }}, o.domain)},
         {key:"partnerName", label:"Partner", sortable:true},
-        {key:"acct", label:"Account", sortable:true, render:o => o.acct || "--"},
-        {key:"add", label:"Added", sortable:true, render:o => `${o.add}${o.by ? " · " + o.by : ""}`},
-        {key:"st", label:"Now", sortable:true, render:o => h(E.StatusText, {status:stTone[o.st]}, o.st)},
-        {key:"bRq", label:head("Requests/day before", "Average per day, 7 days before the add"), numeric:true, sortable:true, render:o => perDayN(o.bRq)},
-        {key:"nRq", label:head("Requests/day now", "Average per day, last 7 days since the add"), numeric:true, sortable:true, render:o => perDayN(o.nRq)},
+        {key:"acct", label:"Account", sortable:true, maxWidth:220, render:o => o.acct || "--"},
+        {key:"add", label:rem ? "Removed" : S.addsF === "All" ? "Added or removed" : "Added", sortable:true, render:o => `${o.add}${o.by ? " · " + o.by : ""}`},
+        {key:"st", label:"Now", sortable:true, render:o => { const t = h(E.StatusText, {status:stTone[o.st]}, o.st); return stTip[o.st] ? h(E.Tooltip, {text:stTip[o.st]}, h("span", {tabIndex:0, style:{cursor:"help"}}, t)) : t; }},
+        {key:"bRq", label:head("Requests/day before", `Average per day, 7 days before the ${word}`), numeric:true, sortable:true, render:o => perDayN(o.bRq)},
+        {key:"nRq", label:head("Requests/day now", `Average per day, last 7 days since the ${word}`), numeric:true, sortable:true, render:o => perDayN(o.nRq)},
         {key:"nIm", label:"Imps/day now", numeric:true, sortable:true, render:o => perDayN(o.nIm)},
         {key:"bRev", label:"Revenue/day before", numeric:true, sortable:true, render:o => perDay(o.bRev)},
         {key:"nRev", label:"Revenue/day now", numeric:true, sortable:true, render:o => perDay(o.nRev)},
         {key:"dRev", label:"Change/day", numeric:true, sortable:true, render:o => o.dRev == null ? "--" : h(E.StatusText, {status:o.dRev > 0 ? "success" : o.dRev < 0 ? "error" : undefined}, `${o.dRev >= 0 ? "+" : "-"}${money(Math.abs(o.dRev))}`)},
-        {key:"sRev", label:head("Revenue since added", "From the add day to the last full day"), numeric:true, sortable:true, render:o => o.sRev == null ? "--" : money(o.sRev)},
-        {key:"first", label:"First requests", sortable:true, render:o => o.first || "--"},
-        {key:"gs", label:"Backup", render:o => !bk ? "--" : o.gs ? "Backed up" : "Pending"}]}));
+        ...(rem ? [] : [{key:"sRev", label:head("Revenue since added", "From the add day to the last full day"), numeric:true, sortable:true, render:o => o.sRev == null ? "--" : money(o.sRev)},
+          {key:"first", label:"First requests", sortable:true, render:o => o.first || "--"}]),
+        {key:"gs", label:"Backup", render:o => !bk ? "--" : o.gs ? "Backed up" : "Pending"},
+        ...(S.addsF === "Added" ? [] : [{key:"undo", label:"", render:o => o.rem && !ro && pById.has(o.partner) ? h(E.LinkButton, {onClick:()=>undoRemoved(pById.get(o.partner), [o.m])}, "Undo") : ""}])]}));
 }
 async function exportAdds(list){
   const r2 = v => v == null ? "" : Math.round(v*100)/100, r0 = v => v == null ? "" : Math.round(v);
   const aoa = [BK_IMPACT_HEAD, ...list.map(o => [o.domain, o.partnerName, o.acct, o.add, o.by, o.st, r0(o.bRq), r0(o.nRq), r0(o.bIm), r0(o.nIm), r2(o.bRev), r2(o.nRev), r2(o.dRev), r2(o.sRev), o.sd ?? "", o.first || "", Object.values(S.impact).map(x => x.end).sort().pop() || ""])];
   const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws["!cols"] = aoa[0].map((_, i) => ({wch: i < 3 ? 28 : 16}));
-  XLSX.utils.book_append_sheet(wb, ws, "Added to allow list");
+  XLSX.utils.book_append_sheet(wb, ws, "Allow list changes");
   try { const r = await S.downloads.save({filename:`Allow_list_adds_${dayStr(new Date())}.xlsx`, data:new Uint8Array(XLSX.write(wb, {bookType:"xlsx", type:"array"}))}); if (r && r.status === "saved") toast("Exported"); }
   catch (e) { if (e && e.code !== "cancelled" && e.code !== "declined") toast("Export didn't save (" + (e.code||"error") + "). Try again.", "error"); }
 }
@@ -2076,9 +2193,9 @@ function sourceInfo(p, doms){
     else if (!part) { out.status = "error"; out.label = "Not read yet"; out.tip = "Refresh the sheet to read it now"; }
     else if (v && v.stale) { out.status = "warning"; out.label = "Old data"; out.tip = `${staleText(v)} (${v.stale.msg})`; }
   } else if (out.kind === "upload") {
-    const ap = S.approvals[p.id], m = ap && ap._meta;
+    const ap = S.approvals[upId(p)], m = ap && ap._meta;
     if (!ap || !ap.activeVersion) { out.status = "error"; out.label = "No file"; out.tip = "Upload a file to use this partner's approvals"; }
-    else if (m) { keys = Object.keys(S.maps[p.id] || {}); out.rows = m.rowCount; out.at = m.uploadedAt; const age = daysAgo(m.uploadedAt); if (age > 14) { out.status = "warning"; out.label = `${age} days old`; out.tip = "Upload a fresh file"; } }
+    else if (m) { keys = Object.keys(S.maps[upId(p)] || {}); out.rows = m.rowCount; out.at = m.uploadedAt; const age = daysAgo(m.uploadedAt); if (age > 14) { out.status = "warning"; out.label = `${age} days old`; out.tip = "Upload a fresh file"; } }
   }
   if (keys.length) { out.hit = keys.filter(k => doms.has(k)).length; out.keys = keys.length; out.match = 100 * out.hit / keys.length; }
   return out;
@@ -2101,7 +2218,25 @@ function ApprovalsView(){
         h(E.SegmentedControl, {size:"sm", items:Object.keys(tabs), value:S.srcF, onChange:v => { S.srcF = v; render(); }}),
         bad.length ? h(E.Badge, {status:"warning"}, `${bad.length} of ${real.length} need attention`) : h(E.Badge, {status:"success"}, "All up to date"))),
     list.length ? h(E.Grid, {min:300, gap:500}, list.map(SourceCard)) : h(E.EmptyState, {icon:"search", title:"No sources match", action:h(E.Button, {variant:"secondary", onClick:()=>{ S.srcQ = ""; S.srcF = "All"; render(); }}, "Show all sources")}, "Change the search or the filter."),
+    AllowListFiles(doms),
     none.length ? Txt("muted", `No approval needed: ${none.map(x => x.p.name).join(", ")}. Change it with Edit partner.`) : null);
+}
+/* The allow lists themselves, from the files Cedato downloads. Without a file only the marks made in the tool are known. */
+function AllowListFiles(doms){
+  const by = new Map(); for (const p of partners()) for (const l of partnerAllow(p)) { const o = by.get(l.id) || {id:l.id, ps:[], label:l.label}; o.ps.push(p.name); by.set(l.id, o); }
+  const rows = [...by.values()].map(o => { const f = S.lists[o.id], age = f ? daysAgo(f.asOf) : null; return Object.assign(o, {f, partner:o.ps.join(", "), n:f ? f.count : null, net:f ? [...listSet(f)].filter(d => doms.has(d)).length : null, asOf:f ? f.asOf : "", rank:!f ? 0 : age > 14 ? 1 : 2, age}); })
+    .sort((a, b) => a.rank - b.rank || a.partner.localeCompare(b.partner)), have = rows.filter(r => r.f).length, ro = S.canWrite === false, dash = v => v == null ? "--" : int(v);
+  return h("div", {id:"ndr-lists"}, h(E.Stack, {direction:"column", gap:250},
+    h(E.Stack, {direction:"row", gap:250, align:"center"}, Txt("title", "Allow list contents"), h(E.Badge, {status:have === rows.length ? "success" : "warning"}, `${have} of ${rows.length} uploaded`)),
+    Txt("muted", `Shows which domains are really in each list, so "${OPP.OP_CONN.title}" has only the ones to add. Open a list, use Download List in Cedato, then drop the files here.`),
+    ro ? null : h(E.FileUpload, {title:"Upload allow list files", hint:"List<ID>.txt, several at once", accept:".txt,.csv,text/plain", multiple:true, status:S.listBusy ? "uploading" : "idle", onFiles:uploadLists}),
+    h(E.Table, {rows, density:"compact", minWidth:760, caption:"Allow list contents", columns:[
+      {key:"id", label:"Allow list", sortable:true, render:r => h(E.LinkButton, {href:ALLOW.url(r.id)}, r.label ? `${r.id} · ${r.label}` : r.id)},
+      {key:"partner", label:"Partner", sortable:true, maxWidth:320},
+      {key:"n", label:"Domains", numeric:true, sortable:true, sortValue:r => r.n || 0, render:r => dash(r.n)},
+      {key:"net", label:"In Network", numeric:true, sortable:true, sortValue:r => r.net || 0, render:r => dash(r.net)},
+      {key:"asOf", label:"File from", sortable:true, render:r => r.f ? fmtDate(r.asOf) : "--"},
+      {key:"rank", label:"Status", sortable:true, render:r => h(E.Badge, {status:r.rank === 2 ? "success" : "warning"}, !r.f ? "Not uploaded" : r.rank === 1 ? `${r.age} days old` : "Up to date")}]})));
 }
 /* Sources shared by all partners. */
 function runSources(){
@@ -2118,7 +2253,7 @@ function SourceCard(x){
   const {p, kind} = x, busy = S.refreshing === p.id || S.refreshing === "all", ro = S.canWrite === false;
   return h(E.Card, {key:p.id, className:"ndr-pc"},
     h("div", {className:"ndr-pc__head"},
-      h("div", {className:"ndr-pc__titles"}, h("button", {type:"button", className:"ndr-pc__name", onClick:()=>openSource(p.id)}, p.name), h("span", {className:"ndr-pc__sub"}, MODE_SHORT[x.mode])),
+      h("div", {className:"ndr-pc__titles"}, h("button", {type:"button", className:"ndr-pc__name", onClick:()=>openSource(p.id)}, p.name), h("span", {className:"ndr-pc__sub"}, p.approval.sameAs ? `Same file as ${(partners().find(q => q.id === upId(p)) || {}).name || "another partner"}` : MODE_SHORT[x.mode])),
       h(E.Tooltip, {text:x.tip || (kind === "sheet" ? "Read on every run" : "Uploaded in the last 14 days")}, h("span", {tabIndex:0}, h(E.Badge, {status:x.status}, x.label)))),
     Facts([[kind === "sheet" ? "Last read" : "Uploaded", x.at ? new Date(x.at).toLocaleDateString("en-GB", {day:"numeric", month:"short"}) : "--"], ["Rows", x.rows == null ? "--" : int(x.rows)], ["In Network", x.hit == null ? "--" : int(x.hit)]]),
     h("div", {className:"ndr-pc__foot", style:{borderTop:0, marginTop:"auto"}},
@@ -2140,10 +2275,12 @@ function SourceDrawer(){
       {label:"Last read", value:x.at ? fmtDate(x.at) : "--"}, {label:"Rows read", value:x.rows == null ? "--" : int(x.rows)}, {label:"In the Network list", value:matchTxt}]}),
     values && h(React.Fragment, {key:"v"}, values)];
   else if (x.kind === "upload") {
-    const ap = S.approvals[p.id], meta = ap && ap._meta, vers = S.versions[p.id], pend = S.pending && S.pending.pid === p.id ? S.pending : null;
-    if (vers === undefined && S.db) { S.versions[p.id] = null; loadVersions(p.id); }
+    const src = upId(p), ap = S.approvals[src], meta = ap && ap._meta, vers = S.versions[src], pend = S.pending && S.pending.pid === p.id ? S.pending : null;
+    if (vers === undefined && S.db) { S.versions[src] = null; loadVersions(src); }
     const hint = mode === "statuscode" ? "CSV or XLSX with domain, status code and ad requests (e.g. the Magnite Performance Analytics scheduled report, last 7 days)" : mode === "allowlist" ? "CSV or XLSX with one domain column" : "CSV or XLSX with a domain column and a status column";
+    const same = partners().filter(q => q.id !== p.id && isUpload(q.approval.mode) && upId(q) === src);
     body = [
+      same.length ? Txt("muted", `This file is shared with ${same.map(q => q.name).join(", ")}. A new upload is used for all of them.`) : null,
       pend ? h(React.Fragment, {key:"m"}, MappingStep(p, pend)) : ro ? null : h(E.FileUpload, {key:"u", title:mode === "statuscode" ? "Upload status code report" : mode === "allowlist" ? "Upload allowlist" : "Upload approval file", hint, accept:".csv,.xlsx,.xls,text/csv", onFiles:files => handleFile(p.id, files && files[0])}),
       meta ? h(E.SpecList, {key:"s", rows:[
         {label:"Active file", value:meta.fileName, strong:true}, {label:"Uploaded", value:`${fmtDate(meta.uploadedAt)} by ${nameOf(meta)}`}, {label:"Rows", value:int(meta.rowCount)}, {label:"In the Network list", value:matchTxt},
@@ -2153,7 +2290,7 @@ function SourceDrawer(){
       h(E.Stack, {key:"h", direction:"column", gap:200}, Txt("strong", "Version history"),
         vers ? (vers.length ? h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:vers, columns:[
           {key:"fileName", label:"File", maxWidth:200}, {key:"uploadedAt", label:"Uploaded", render:v => `${fmtDate(v.uploadedAt)} · ${nameOf(v)}`}, {key:"rowCount", label:"Rows", numeric:true, render:v => int(v.rowCount)},
-          {key:"act", label:"", render:v => ap && ap.activeVersion === v.id ? h(E.Badge, {status:"success"}, "Active") : ro ? null : h(E.LinkButton, {onClick:()=>restoreVersion(p.id, v.id)}, "Restore")}]}) : Txt("muted", "No uploads yet."))
+          {key:"act", label:"", render:v => ap && ap.activeVersion === v.id ? h(E.Badge, {status:"success"}, "Active") : ro ? null : h(E.LinkButton, {onClick:()=>restoreVersion(src, v.id)}, "Restore")}]}) : Txt("muted", "No uploads yet."))
           : h(E.Loader, {size:16, label:"Loading versions"}))];
   } else body = [h(React.Fragment, {key:"n"}, Txt("muted", "This partner doesn't need domain approval."))];
   return h(E.Drawer, {open:true, title:`${p.name} approvals`, width:"min(640px, 100%)", onClose:close, actions:h(E.Button, {variant:"secondary", size:"sm", icon:"edit", disabled:ro, onClick:()=>openPartner(p.id)}, "Edit partner")},
@@ -2196,6 +2333,15 @@ function StatusValueFields(p){
 /* ---------- partner form ---------- */
 const LIST_KEYS = ["demandPartner","demandType","ssps","approvedCodes","rejectedCodes","allowListIds"];
 const splitList = v => String(v||"").split(",").map(x => x.trim()).filter(Boolean);
+/* Which uploaded file a partner reads: its own, or the one of another partner with the same source type. */
+function FileOwner(p, ro){
+  const own = "Its own file", others = partners().filter(q => q.id !== p.id && q.approval.mode === p.approval.mode && !q.approval.sameAs), cur = others.find(q => q.id === p.approval.sameAs);
+  const used = partners().some(q => q.approval.sameAs === p.id);
+  return h(React.Fragment, {key:"up"},
+    others.length && !used ? h(E.Select, {label:"Uploaded file", options:[own, ...others.map(q => `Same file as ${q.name}`)], value:cur ? `Same file as ${cur.name}` : own, disabled:ro,
+      onChange:l => { const q = others.find(x => `Same file as ${x.name}` === l), a = Object.assign({}, p.approval); if (q) a.sameAs = q.id; else delete a.sameAs; p.approval = a; render(); }}) : null,
+    cur ? null : Txt("muted", "Upload the file in Data sources after saving."));
+}
 function PartnerDrawer(){
   const {p, isNew, tried, busy} = S.pe, a = p.approval, ro = S.canWrite === false, errs = tried ? partnerErrors(p) : {};
   /* List fields keep the raw text while it is typed (S._vd): rebuilding it from the parsed list drops a comma or space as soon as it is typed. */
@@ -2228,8 +2374,8 @@ function PartnerDrawer(){
         field("CrawlEX SSPs", "ssps", unknown.length ? `CrawlEX has no SSP called ${unknown.join(", ")}. Check the name.` : "Only their mandatory (core) lines are needed. Rebroadcasting lines aren't.", {ph:"e.g. Smart US"}),
         sugg.length ? h("div", {key:"sg", className:"ndr-chips"}, sugg.slice(0, 10).map(n => h("button", {key:n, type:"button", className:"ndr-chip", disabled:ro, onClick:()=>pick(n)}, n)), sugg.length > 10 ? Txt("muted", `+${sugg.length - 10} more, type to search`) : null) : null),
       group("Approval", "Where this partner's approved and rejected domains come from.",
-        h(E.Select, {key:"mode", label:"Approval source", options:Object.values(MODES), value:MODES[a.mode], disabled:ro, onChange:l => { p.approval = Object.assign({}, a, {mode:Object.keys(MODES).find(k => MODES[k] === l)}); if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }}),
-        isUpload(a.mode) ? h(React.Fragment, {key:"up"}, Txt("muted", "Upload the file in Data sources after saving.")) : null,
+        h(E.Select, {key:"mode", label:"Approval source", options:Object.values(MODES), value:MODES[a.mode], disabled:ro, onChange:l => { p.approval = Object.assign({}, a, {mode:Object.keys(MODES).find(k => MODES[k] === l)}); delete p.approval.sameAs; if (p.approval.mode === "statuscode" && !p.approval.approvedCodes) { p.approval.approvedCodes = ["0","10","55","64"]; p.approval.rejectedCodes = ["21"]; } render(); }}),
+        isUpload(a.mode) ? FileOwner(p, ro) : null,
         isSheet(a.mode) ? [field("Google Sheet link", "sheetId", null, {sub:true, map:sheetIdFrom, ph:"https://docs.google.com/spreadsheets/d/…"}), field("Tab name", "tab", null, {sub:true}),
           h(E.Grid, {key:"cols", min:200, gap:400}, field("Domain column", "domainCol", null, {sub:true, ph:"e.g. A"}), field(a.mode === "gsheet" ? "Status column" : "Reason column (optional)", "statusCol", null, {sub:true, ph:"e.g. B"}))] : null),
       a.mode === "statuscode" ? group("Status code thresholds", "Share of requests with these codes that opens an action.",
@@ -2245,8 +2391,8 @@ function PartnerDrawer(){
 /* ---------- settings ---------- */
 async function saveRunSettings(){
   const cur = S.settings;
-  const ok = await saveSettings({windowDays:S._days, exclude:S._excl == null ? cur.exclude : String(S._excl).split("\n").map(x=>x.trim()).filter(Boolean), lowRevenue:S._lowRev, lowPlayerLoads:S._lowPl, rejectHigh:S._rej, highPotential:S._hp, optMinRequests:S._opt});
-  if (ok) for (const k of ["_days","_excl","_lowRev","_lowPl","_rej","_hp","_opt"]) delete S[k];
+  const ok = await saveSettings({windowDays:S._days, exclude:S._excl == null ? cur.exclude : String(S._excl).split("\n").map(x=>x.trim()).filter(Boolean), lowRevenue:S._lowRev, lowPlayerLoads:S._lowPl, rejectHigh:S._rej, highPotential:S._hp, optMinRequests:S._opt, followDays:S._follow});
+  if (ok) for (const k of ["_days","_excl","_lowRev","_lowPl","_rej","_hp","_opt","_follow"]) delete S[k];
 }
 function ConfigView(){
   const ps = partners(), tabs = [{label:"Partners", count:ps.length}, "Run settings", "Backup and view"];
@@ -2277,7 +2423,8 @@ function RunSettings(){
       num("Network revenue under ($)", "_lowRev", st.lowRevenue ?? 10), num("Player loads under", "_lowPl", st.lowPlayerLoads ?? 2500)),
     h(E.SettingsGroup, {title:"When an action opens", description:"Amounts are for the whole report window."},
       num("Ask for manual approval: Network revenue over ($)", "_rej", st.rejectHigh ?? 1000), num("Escalate 0 imps: Network revenue over ($)", "_hp", st.highPotential ?? 500),
-      num("Optimization: requests over", "_opt", st.optMinRequests ?? 20000, "Sending domains with 0 impressions below this are left out as noise")),
+      num("Optimization: requests over", "_opt", st.optMinRequests ?? 20000, "Sending domains with 0 impressions below this are left out as noise"),
+      num("Follow up on allow list adds with no requests after (days)", "_follow", followDays(), `Then they move to "${OPP.OP_WL.title}"`)),
     h(E.Alert, {status:"info"}, "The daily run starts at 06:47 Asia/Jerusalem and the weekly digest on Mondays at 08:13, as Claude scheduled tasks on Ben's machine."));
 }
 function BackupSettings(){
@@ -2299,7 +2446,7 @@ function DomainDrawer(){
   /* One row per partner: ads.txt, approval, traffic, and the action with its one-click step. */
   const rows = order.map(id => {
     const c = comp[id], p = c.p, r = oppRows(id).find(x => x.d === d);
-    return r ? {id, p, r, miss:missingLines(id, d), missRb:missingRebroadcast(id, d), wl:wlOf(d, id)} : null;
+    return r ? {id, p, r, miss:missingLines(id, d), missRb:missingRebroadcast(id, d)} : null;
   }).filter(Boolean);
   const adsCell = x => {
     if (!crawl.ok || x.r.ads === "?") return h(E.StatusText, {}, "Not checked");
@@ -2312,14 +2459,17 @@ function DomainDrawer(){
   const step = x => {
     const k = x.r.opv, lists = partnerAllow(x.p);
     if (k === "OP_ADS" && x.miss.length) return h(E.LinkButton, {size:"sm", onClick:()=>copyText(x.miss.join("\n"), `Copied the missing ${x.p.name} line${x.miss.length > 1 ? "s" : ""}`)}, "Copy line");
-    if ((k === "OP_CONN" || k === "OPT_ADS" || k === "OPT_APPR") && lists.length) return h(E.Stack, {direction:"row", gap:200, wrap:true}, lists.map(l => h(E.LinkButton, {key:l.id, size:"sm", onClick:()=>copyAndOpen([{d}], l, k !== "OP_CONN")}, `Open ${l.label || l.id}`)));
+    const rm = k === "OPT_ADS" || k === "OPT_APPR";
+    if (rm || ((k === "OP_CONN" || k === "OP_WL") && lists.length)) return h(E.Stack, {direction:"row", gap:200, wrap:true}, lists.map(l => h(E.LinkButton, {key:l.id, size:"sm", onClick:()=>copyAndOpen([{d}], l, rm)}, `Open ${l.label || l.id}`)),
+      rm && S.canWrite !== false ? h(E.LinkButton, {key:"rm", size:"sm", onClick:()=>confirmRemoved(x.p, [x.r])}, "Confirm removed") : null);
+    if (x.r.wait === "rem" && S.canWrite !== false) return h(E.LinkButton, {size:"sm", onClick:()=>undoRemoved(x.p, [x.r.al.rem])}, "Undo");
     if (["OP_HP","MG_SETUP","MG_THR","MG_IVT"].includes(k)) return h(E.LinkButton, {size:"sm", onClick:()=>copySummary(x.p, [x.r], k)}, "Copy summary");
     return null;
   };
   const actionCell = x => {
     const k = x.r.opv;
     let label;
-    if (k) label = h(E.Tooltip, {text:OPP[k].short + (x.wl ? ` Marked as added to the allow list by ${x.wl.byName || "someone"}, ${fmtDate(x.wl.at)}.` : "")}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:OPP[k].tone || "info"}, OPP[k].title + (x.wl && k === "OP_CONN" ? " · marked" : ""))));
+    if (k || x.r.wait) label = h(E.Tooltip, {text:oppTip(x.r)}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {status:k ? OPP[k].tone || "info" : "info"}, oppText(x.r))));
     else if (x.r.ign) label = h(E.Tooltip, {text:`${x.r.ign.reason}${x.r.ign.note ? " · " + x.r.ign.note : ""}`}, h("span", {tabIndex:0, style:{cursor:"help"}}, h(E.StatusText, {}, `Ignored until ${String(x.r.ign.expires).slice(0,10)}`)));
     else if (x.r.rq > 0 && x.r.im > 0) label = h(E.StatusText, {status:"success"}, "Live");
     else label = h("span", {style:{color:"var(--text-muted)"}}, "--");
@@ -2337,7 +2487,8 @@ function DomainDrawer(){
         {key:"ads", label:"Ads.txt", render:adsCell},
         {key:"ap", label:"Approval", render:x => status(AP, x.r.ap, apTooltip(x.id, x.r))},
         {key:"rq", label:"Requests / imps", numeric:true, render:x => `${int(x.r.rq)} / ${int(x.r.im)}`},
-        {key:"rev", label:"Partner revenue", numeric:true, render:x => money(x.r.rev)}]}))));
+        {key:"rev", label:"Partner revenue", numeric:true, render:x => money(x.r.rev)},
+        {key:"wl", label:"Allow list", render:x => { const [t, tone, tip] = allowText(x.r.al); return h(E.Tooltip, {text:tip}, h("span", {tabIndex:0}, tone ? h(E.StatusText, {status:tone}, t) : Txt("muted", t))); }}]}))));
 }
 
 ReactDOM.createRoot(document.getElementById("app")).render(h(App));

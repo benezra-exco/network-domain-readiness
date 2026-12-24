@@ -510,7 +510,8 @@ def main():
                     part_appr[p["id"]] = doc
                 sources[f"gsheet_{p['id']}"] = {"ok": True} if doc else {"ok": False, "msg": "sheet not read"}
         elif mode in ("upload", "allowlist", "statuscode"):
-            f = os.path.join(R, f"active_{p['id']}.json")
+            # Partners split by demand type can share one uploaded file (approval.sameAs). Mirrors upId() in the page.
+            f = os.path.join(R, f"active_{p['approval'].get('sameAs') or p['id']}.json")
             if os.path.exists(f):
                 doc = unwrap(load(f))
                 m = dict(doc.get("map", {}))
