@@ -44,9 +44,12 @@ def norm(x):
     return x[4:] if x.startswith("www.") else x
 
 
+MIN_HOST = 0.1  # partner files can be half app IDs (Sovrn), so only a column with almost no domains is a wrong one
+
+
 def bad_map(m):
-    """An approval list whose "domains" are mostly not domains was read from the wrong column. It counts as not read. Mirrors badMap()."""
-    return not m or sum(1 for d in m if HOST_RE.match(d)) < len(m) / 2
+    """An approval list whose "domains" are almost all not domains was read from the wrong column. It counts as not read. Mirrors badMap()."""
+    return not m or sum(1 for d in m if HOST_RE.match(d)) < len(m) * MIN_HOST
 
 
 def open_map(doc):

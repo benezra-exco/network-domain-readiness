@@ -312,8 +312,10 @@ function norm(x){
 }
 /* Looks like a domain: at least one dot, and the last part doesn't start with a digit. Mirrors HOST_RE in the pipeline. */
 const HOST_RE = /^[^\s.@,;]+(\.[^\s.@,;]+)*\.[^\s.@,;\d][^\s.@,;]*$/;
-/* An approval list whose "domains" are mostly not domains was read from the wrong column. It counts as not read. */
-function badMap(map){ const k = Object.keys(map || {}); return !k.length || k.filter(d => HOST_RE.test(d)).length < k.length / 2; }
+/* An approval list with almost no domains was read from the wrong column. It counts as not read. Partner files can be half
+   app IDs (Sovrn), so the limit is low. Same number in the pipeline. */
+const MIN_HOST = 0.1;
+function badMap(map){ const k = Object.keys(map || {}); return !k.length || k.filter(d => HOST_RE.test(d)).length < k.length * MIN_HOST; }
 /* Status values a partner's approval file uses. vals = p.approval.values = {A:[…], R:[…], P:[…], F:[…], NS:[…], skip:[…]}:
    exact values (any case) set per partner in Settings; they win over the built-in words below. */
 const VAL_KEYS = ["A","R","P","F","NS"];
@@ -872,8 +874,8 @@ function readTable(aoa, a){
     return {i, x, host:v.length ? v.filter(s => HOST_RE.test(norm(s))).length / v.length : 0, hits:hit.size, known:v.length ? v.filter(s => statusWord(s, a.values)).length / v.length : 0};
   });
   const word = c => /ads\.?txt|developer|store/i.test(c.x) ? 0 : /domain/i.test(c.x) ? 3 : /site|url/i.test(c.x) ? 2 : /bundle|property|name/i.test(c.x) ? 1 : 0;
-  const cand = cols.filter(c => c.host >= .5), most = Math.max(0, ...cand.map(c => c.hits));
-  const dom = cand.filter(c => c.hits >= most * .98).sort((x, y) => word(y) - word(x) || x.i - y.i)[0];
+  const cand = cols.filter(c => c.host >= MIN_HOST), most = Math.max(0, ...cand.map(c => c.hits));
+  const dom = cand.filter(c => c.hits >= most * .98).sort((x, y) => (y.host >= .5) - (x.host >= .5) || word(y) - word(x) || x.i - y.i)[0];
   const byHead = (re, not) => cols.find(c => re.test(c.x) && c.i !== not);
   const domainIdx = dom ? dom.i : (byHead(/domain|bundle|site|url/i, -1) || {i:0}).i;
   const st = cols.filter(c => c.i !== domainIdx && /status|approv|decision/i.test(c.x)).sort((x, y) => (a.mode === "statuscode" ? 0 : (/ads\.?txt|date/i.test(x.x) - /ads\.?txt|date/i.test(y.x)) || (y.known > .5) - (x.known > .5)) || x.i - y.i)[0]
@@ -896,9 +898,10 @@ function uploadMap(p, pd){
 function uploadCheck(p, pd){
   const col = i => pd.headers[i] || `Column ${i + 1}`, ds = pd.rows.map(r => norm(r[pd.domainIdx])).filter(Boolean), uniq = new Set(ds), out = {warn:[], domains:uniq.size, hit:0};
   const host = ds.filter(d => HOST_RE.test(d)).length, net = new Set(domainRows().map(r => r.d).filter(d => uniq.has(d))); out.hit = net.size;
-  if (!ds.length || host < ds.length / 2) { out.error = `"${col(pd.domainIdx)}" doesn't hold domains. Pick the domain column.`; return out; }
+  if (!ds.length || host < ds.length * MIN_HOST) { out.error = `"${col(pd.domainIdx)}" doesn't hold domains. Pick the domain column.`; return out; }
   const mode = p.approval.mode;
   if (mode !== "allowlist" && pd.statusIdx === pd.domainIdx) { out.error = "The domain and status columns are the same. Pick the status column."; return out; }
+  if (host < ds.length / 2) out.warn.push(`Only ${Math.round(host / ds.length * 100)}% of "${col(pd.domainIdx)}" are domains. That is fine if the rest are app IDs.`);
   if (!out.hit) out.warn.push("None of these domains is in the Network list. Check the domain column and the file.");
   if (mode === "upload") {
     const odd = new Map(), seen = new Map(), mixed = new Set(); let n = 0;
