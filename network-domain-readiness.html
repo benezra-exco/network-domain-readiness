@@ -198,7 +198,7 @@ function codeAction(r, k, t){
 
 /* label, tone (success | warning | error | info | "" neutral) */
 const ADS = {Y:["Yes","success"],YI:["Yes - invalid format","warning"],N:["No","error"],NU:["No - ads.txt unreadable","error"],NC:["No - not in CrawlEX","error"],"?":["Not checked",""]};
-const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""],NW:["Not whitelisted","warning"]};
+const AP = {A:["Approved","success"],R:["Rejected","error"],P:["Pending","warning"],F:["Failed","error"],NS:["Not submitted",""],NA:["Not on allowlist",""],NR:["Not required","success"],NRJ:["Not rejected","success"],RV:["Needs review","warning"],NCD:["No code yet",""],NW:["Not whitelisted","warning"],"?":["Not checked",""]};
 const CN = {L:["Live","success"],RS:["Responses, no imps","warning"],RQ:["Requests, no responses","error"],R:["Requests, no imps","warning"],N:["Not connected",""]};
 /* Action items. "Monetizing" = impressions or revenue > 0. Order = priority on the overview. */
 const FL = {
@@ -302,26 +302,37 @@ const nf0 = new Intl.NumberFormat("en-US",{maximumFractionDigits:0});
 const nf2 = new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money = v => "$" + nf2.format(v||0);
 const int = v => nf0.format(v||0);
+/* Characters that sneak into exported domains without belonging there: spaces, invisible characters, unreadable bytes, quotes. */
+const JUNK_ENDS = /^[\s\u0000-\u001f\u200b-\u200f\u2060\ufeff\ufffd"'`]+|[\s\u0000-\u001f\u200b-\u200f\u2060\ufeff\ufffd"'`]+$/g;
+/* Mirrors norm() in pipeline/build_snapshot.py */
 function norm(x){
-  x = String(x||"").trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//,"");
-  x = x.split("/")[0].split("?")[0].split("#")[0].split(":")[0];
+  x = String(x||"").replace(JUNK_ENDS,"").toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//,"");
+  x = x.split("/")[0].split("?")[0].split("#")[0].split(":")[0].replace(JUNK_ENDS,"").replace(/^[*.]+|\.+$/g,"");
   return x.startsWith("www.") ? x.slice(4) : x;
 }
+/* Looks like a domain: at least one dot, and the last part doesn't start with a digit. Mirrors HOST_RE in the pipeline. */
+const HOST_RE = /^[^\s.@,;]+(\.[^\s.@,;]+)*\.[^\s.@,;\d][^\s.@,;]*$/;
+/* An approval list whose "domains" are mostly not domains was read from the wrong column. It counts as not read. */
+function badMap(map){ const k = Object.keys(map || {}); return !k.length || k.filter(d => HOST_RE.test(d)).length < k.length / 2; }
 /* Status values a partner's approval file uses. vals = p.approval.values = {A:[…], R:[…], P:[…], F:[…], NS:[…], skip:[…]}:
    exact values (any case) set per partner in Settings; they win over the built-in words below. */
 const VAL_KEYS = ["A","R","P","F","NS"];
 const valList = (vals, k) => ((vals && vals[k]) || []).map(x => String(x).trim().toLowerCase()).filter(Boolean);
 function isSkipVal(raw, vals){ const l = String(raw||"").trim().toLowerCase(); return /^duplicate/.test(l) || (!!l && valList(vals, "skip").includes(l)); }
 function canon(raw, vals){
-  const l = String(raw||"").trim().toLowerCase();
-  if (vals) for (const k of VAL_KEYS) if (l && valList(vals, k).includes(l)) return k;
-  if (!l) return "NS";
-  if (l.startsWith("approv") || l === "live" || l.startsWith("ready to go live") || ["v","✓","✔","✅","yes","y","ok"].includes(l)) return "A";
-  if (["x","✗","✘","❌","no","n"].includes(l)) return "R";
-  if (l.startsWith("pend") || l.startsWith("sent for approval") || l.startsWith("submitted") || l.includes("in review") || l.includes("under review")) return "P";
+  return statusWord(raw, vals) || "R";
+}
+/* The same, but "" for a value nobody told the tool about. "under_review" and "in-review" read like "under review". */
+function statusWord(raw, vals){
+  const l0 = String(raw||"").trim().toLowerCase(), l = l0.replace(/[_\s-]+/g, " ").trim();
+  if (vals) for (const k of VAL_KEYS) if (l0 && valList(vals, k).includes(l0)) return k;
+  if (!l0) return "NS";
+  if (l.startsWith("approved") || l === "approve" || l === "live" || l.startsWith("ready to go live") || ["v","✓","✔","✅","yes","y","ok"].includes(l)) return "A";
+  if (["x","✗","✘","❌","no","n"].includes(l) || /^(reject|den(y|ied)|declin|block|ban|not approved|disapproved|disabled|disconnected|deleted|removed)/.test(l)) return "R";
+  if (l.startsWith("pend") || l.startsWith("sent for approval") || l.startsWith("submitted") || l.includes("in review") || l.includes("under review") || /^(approval pending|awaiting|waiting|in progress)/.test(l)) return "P";
   if (l.startsWith("fail")) return "F";
-  if (l === "not submitted" || l === "not_submitted") return "NS";
-  return "R";
+  if (l === "not submitted") return "NS";
+  return "";
 }
 const CANON_WORD = {A:"Approved",R:"Rejected",P:"Pending",F:"Failed"};
 function decodeAppr(v){ if (v == null) return null; const i = v.indexOf("|"); return i < 0 ? {c:v, raw:""} : {c:v.slice(0,i), raw:v.slice(i+1)}; }
@@ -415,9 +426,8 @@ const upId = p => (p.approval && p.approval.sameAs) || p.id;
 function isUpload(mode){ return mode === "upload" || mode === "allowlist" || mode === "statuscode"; }
 function partnerApprovalMap(p){
   const mode = p.approval.mode;
-  if (isSheet(mode)) { const part = S.parts["appr_"+p.id]; return part ? part.map : null; }
-  if (isUpload(mode)) return S.maps[upId(p)] || null;
-  return null;
+  const map = isSheet(mode) ? (S.parts["appr_"+p.id] || {}).map : isUpload(mode) ? S.maps[upId(p)] : null;
+  return map && !badMap(map) ? map : null;
 }
 /* lines = the partner's mandatory (core) lines. */
 function adsStatus(d, crawl, lines){
@@ -433,6 +443,7 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   let ap, apRaw = "", mix = null;
   const v = amap ? amap[d] : undefined;
   if (mode === "not_required") ap = "NR";
+  else if (mode !== "statuscode" && !amap) ap = "?"; // no readable approval list: unknown, not "Not submitted"
   else if (mode === "allowlist") ap = v ? "A" : "NA";
   else if (mode === "gsheet_reject") { ap = v != null ? "R" : "NRJ"; if (v && v !== "Rejected") apRaw = v; }
   else if (mode === "gsheet") { if (v == null || isSkipVal(v, p.approval.values)) ap = "NS"; else { ap = canon(v, p.approval.values); apRaw = v; } }
@@ -444,11 +455,17 @@ function computeStatus(d, p, crawl, conn, amap, lines){
   const adsOk = ads === "Y" || ads === "YI", apOk = AP_OK.has(ap), active = rq > 0 || im > 0, monetizing = im > 0 || rev > 0;
   let fl = "";
   if (!active) fl = adsOk && apOk ? "RNC" : "";
+  else if (ap === "?") fl = "";
   else if (ap === "RV") fl = "RV";
   else if (!apOk) fl = monetizing ? "KEEP" : "DISC";
   else if (!adsOk) fl = monetizing ? "ADSFYI" : "NOADS";
   else if (im === 0) fl = "SNI";
   return {ads, ap, apRaw, cn, fl, rq, im, rev, resp, adsOk, mix};
+}
+/* The approval source was read, but the domain column holds something else. */
+function wrongColumn(p){
+  const up = isUpload(p.approval.mode), map = up ? S.maps[upId(p)] : (S.parts["appr_"+p.id] || {}).map;
+  return !map || !badMap(map) ? "" : up ? "The approval file has no domains in the chosen column. Upload it again and pick the domain column" : `No domains in column ${String(p.approval.domainCol || "").toUpperCase()} of the approval sheet. Fix it in Edit partner`;
 }
 /* What this partner's numbers are missing in the current run (new partner, failed source). Empty = all there. */
 function dataGaps(p){
@@ -457,7 +474,7 @@ function dataGaps(p){
   if (!c.lines.length) out.push(`No ads.txt lines found in CrawlEX for ${p.ssps.join(", ")}`);
   else if (!c.core.length) out.push(`No mandatory line for ${p.ssps.join(", ")}: every line is typed Rebroadcasting in the "${LINE_TYPES.tab}" sheet`);
   const nt = untypedLines(p); if (nt.length) out.push(`No line type in the "${LINE_TYPES.tab}" sheet, so counted as mandatory: ${nt.join(" · ")}`);
-  if (!c.hasAppr) out.push(isUpload(p.approval.mode) ? "No approval file" : "Approval sheet not read yet");
+  if (!c.hasAppr) out.push(wrongColumn(p) || (isUpload(p.approval.mode) ? "No approval file" : "Approval sheet not read yet"));
   return out;
 }
 function thresholds(){ const s = S.settings; return {rej:+s.rejectHigh || 1000, hp:+s.highPotential || 500, opt:+s.optMinRequests || 20000}; }
@@ -467,6 +484,7 @@ function opportunity(r, t, p){
   const adsMissing = r.ads === "N" || r.ads === "NU" || r.ads === "NC";
   const apOk = AP_OK.has(r.ap), notSub = r.ap === "NS" || r.ap === "NA" || r.ap === "NW", rej = r.ap === "R" || r.ap === "F";
   if (r.rq <= 0) {
+    if (r.im > 0) return ""; // serving, OVP just shows no requests
     if (rej) return r.net >= t.rej ? "OP_REJ" : "";
     if (adsMissing && (apOk || notSub)) return "OP_ADS";
     if (r.adsOk && notSub) return "OP_APPR";
@@ -476,7 +494,7 @@ function opportunity(r, t, p){
   if (r.im > 0) return "";
   /* Rejected domains never get an ads.txt action: the line wouldn't help. */
   if (r.rq >= t.opt && adsMissing && !rej) return "OPT_ADS";
-  if (r.rq >= t.opt && !apOk) return "OPT_APPR";
+  if (r.rq >= t.opt && !apOk && r.ap !== "?") return "OPT_APPR";
   if (r.adsOk && apOk && r.net >= t.hp) return "OP_HP";
   return "";
 }
@@ -753,7 +771,7 @@ function subscribeApprovals(){
       const had = S.approvals[p.id];
       if (a && a.activeVersion && S.mapVer[p.id] === a.activeVersion && S.maps[p.id]) a._meta = had && had._meta || null; // cached copy is current
       else if (a && a.activeVersion) {
-        try { const m = await S.db.doc(`approvals/${p.id}/maps/${a.activeVersion}`).get(); S.maps[p.id] = m.exists ? m.data().map : null; S.dists[p.id] = m.exists ? (m.data().dist || null) : null; S.mapVer[p.id] = m.exists ? a.activeVersion : null; } catch { S.maps[p.id] = null; }
+        try { const m = await S.db.doc(`approvals/${p.id}/maps/${a.activeVersion}`).get(); const md = m.exists ? await openMap(m.data()) : null; S.maps[p.id] = md && md.map; S.dists[p.id] = (md && md.dist) || null; S.mapVer[p.id] = m.exists ? a.activeVersion : null; } catch { S.maps[p.id] = null; }
         try { const v = await S.db.doc(`approvals/${p.id}/versions/${a.activeVersion}`).get(); a._meta = v.exists ? v.data() : null; } catch {}
       } else { delete S.maps[p.id]; delete S.dists[p.id]; delete S.mapVer[p.id]; }
       S.approvals[p.id] = a; S.apprV++; S._comp = null; render();
@@ -835,12 +853,68 @@ async function handleFile(pid, file){
     const wb = XLSX.read(buf, {type:"array"});
     const ws = wb.Sheets[wb.SheetNames[0]];
     const aoa = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:""});
-    const headers = (aoa[0]||[]).map(String); const rows = aoa.slice(1).filter(r => r.some(c => String(c).trim()));
-    const guess = (re, fb) => { const i = headers.findIndex(h => re.test(h)); return i < 0 ? fb : i; };
-    S.pending = {pid, fileName:file.name, headers, rows, domainIdx: guess(/domain|bundle|site|url/i, 0), statusIdx: guess(/status|approv|decision/i, Math.min(1, headers.length-1)), reqIdx: guess(/request/i, Math.min(2, headers.length-1))};
+    const p = partners().find(x => x.id === pid);
+    S.pending = Object.assign({pid, fileName:file.name}, readTable(aoa, p.approval));
     render();
   } catch (e) { toast("Couldn't read that file. Upload a CSV or XLSX with a header row.", "error"); }
 }
+/* Finds the header row, the domain column and the status column of an uploaded table.
+   The domain column is picked by its content (Network domains first), so a file that calls it "Property" or "Name" works too. */
+function readTable(aoa, a){
+  const filled = r => r.filter(c => String(c).trim()).length;
+  let at = aoa.findIndex(r => filled(r) > 1); if (at < 0) at = Math.max(0, aoa.findIndex(r => filled(r) > 0));
+  const width = Math.max(0, ...aoa.slice(at, at + 200).map(r => r.length)), first = aoa[at] || [];
+  const noHead = first.some(c => HOST_RE.test(norm(c))); // a plain list of domains, without a header row
+  const headers = Array.from({length:width}, (_, i) => noHead ? "" : String(first[i] ?? "").trim());
+  const rows = aoa.slice(noHead ? at : at + 1).filter(r => filled(r) > 0), doms = new Set(domainRows().map(r => r.d)), step = Math.max(1, Math.floor(rows.length / 1000));
+  const sample = rows.filter((_, i) => i % step === 0), cols = headers.map((x, i) => {
+    const v = sample.map(r => String(r[i] ?? "").trim()).filter(Boolean), hit = new Set(); for (const r of rows) { const d = norm(r[i]); if (doms.has(d)) hit.add(d); }
+    return {i, x, host:v.length ? v.filter(s => HOST_RE.test(norm(s))).length / v.length : 0, hits:hit.size, known:v.length ? v.filter(s => statusWord(s, a.values)).length / v.length : 0};
+  });
+  const word = c => /ads\.?txt|developer|store/i.test(c.x) ? 0 : /domain/i.test(c.x) ? 3 : /site|url/i.test(c.x) ? 2 : /bundle|property|name/i.test(c.x) ? 1 : 0;
+  const cand = cols.filter(c => c.host >= .5), most = Math.max(0, ...cand.map(c => c.hits));
+  const dom = cand.filter(c => c.hits >= most * .98).sort((x, y) => word(y) - word(x) || x.i - y.i)[0];
+  const byHead = (re, not) => cols.find(c => re.test(c.x) && c.i !== not);
+  const domainIdx = dom ? dom.i : (byHead(/domain|bundle|site|url/i, -1) || {i:0}).i;
+  const st = cols.filter(c => c.i !== domainIdx && /status|approv|decision/i.test(c.x)).sort((x, y) => (a.mode === "statuscode" ? 0 : (/ads\.?txt|date/i.test(x.x) - /ads\.?txt|date/i.test(y.x)) || (y.known > .5) - (x.known > .5)) || x.i - y.i)[0]
+    || cols.filter(c => c.i !== domainIdx && c.known > .5).sort((x, y) => y.known - x.known)[0];
+  const rest = n => Math.min(n, Math.max(0, width - 1));
+  return {headers, rows, domainIdx, statusIdx:st ? st.i : rest(domainIdx === 1 ? 0 : 1), reqIdx:(byHead(/request/i, -1) || {i:rest(2)}).i};
+}
+/* Domain -> status of an uploaded file. Later rows win, unless they add nothing: the same rule as for Google Sheets. */
+function uploadMap(p, pd){
+  const map = {}, a = p.approval;
+  for (const r of pd.rows) {
+    const d = norm(r[pd.domainIdx]); if (!d) continue;
+    if (a.mode === "allowlist") { map[d] = "A"; continue; }
+    const v = String(r[pd.statusIdx] ?? "").trim(); if (d in map && (!v || isSkipVal(v, a.values))) continue;
+    map[d] = encodeAppr(v, a.values);
+  }
+  return map;
+}
+/* What is wrong with the chosen columns. error = can't be saved. */
+function uploadCheck(p, pd){
+  const col = i => pd.headers[i] || `Column ${i + 1}`, ds = pd.rows.map(r => norm(r[pd.domainIdx])).filter(Boolean), uniq = new Set(ds), out = {warn:[], domains:uniq.size, hit:0};
+  const host = ds.filter(d => HOST_RE.test(d)).length, net = new Set(domainRows().map(r => r.d).filter(d => uniq.has(d))); out.hit = net.size;
+  if (!ds.length || host < ds.length / 2) { out.error = `"${col(pd.domainIdx)}" doesn't hold domains. Pick the domain column.`; return out; }
+  const mode = p.approval.mode;
+  if (mode !== "allowlist" && pd.statusIdx === pd.domainIdx) { out.error = "The domain and status columns are the same. Pick the status column."; return out; }
+  if (!out.hit) out.warn.push("None of these domains is in the Network list. Check the domain column and the file.");
+  if (mode === "upload") {
+    const odd = new Map(), seen = new Map(), mixed = new Set(); let n = 0;
+    for (const r of pd.rows) {
+      const d = norm(r[pd.domainIdx]), v = String(r[pd.statusIdx] ?? "").trim(); if (!d || !v || isSkipVal(v, p.approval.values)) continue;
+      n++; const w = statusWord(v, p.approval.values); if (!w) odd.set(v, (odd.get(v) || 0) + 1);
+      const c = w || "R"; if (net.has(d) && seen.has(d) && seen.get(d) !== c) mixed.add(d); seen.set(d, c);
+    }
+    const k = [...odd.values()].reduce((x, y) => x + y, 0);
+    if (!n || k > n / 2) { out.error = `"${col(pd.statusIdx)}" doesn't hold approval statuses the tool knows. Pick the status column, or add the values in Edit partner.`; return out; }
+    if (k) out.warn.push(`Unknown statuses count as Rejected: ${[...odd].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([v, c]) => `${v} (${int(c)})`).join(", ")}. Set what they mean in Edit partner.`);
+    if (mixed.size) out.warn.push(`${int(mixed.size)} Network domains have rows with different statuses. The last row counts. For example: ${[...mixed].slice(0, 3).join(", ")}.`);
+  }
+  return out;
+}
+const jsonSize = o => new Blob([JSON.stringify(o)]).size;
 function buildStatusCodeMap(pd, p){
   const k = codeRules(p);
   const by = {};
@@ -862,25 +936,41 @@ function buildStatusCodeMap(pd, p){
 }
 async function saveUpload(){
   const pd = S.pending; const p = partners().find(x => x.id === pd.pid); const mode = p.approval.mode, src = upId(p);
+  const bad = uploadCheck(p, pd).error; if (bad) { toast(bad, "error"); return; }
   let map = {}, dist = null;
   if (mode === "statuscode") ({map, dist} = buildStatusCodeMap(pd, p));
-  else for (const r of pd.rows) { const d = norm(r[pd.domainIdx]); if (!d) continue; map[d] = mode === "allowlist" ? "A" : encodeAppr(r[pd.statusIdx], p.approval.values); }
+  else map = uploadMap(p, pd);
   const counts = {}; for (const v of Object.values(map)) { const c = v.split("|")[0]; counts[c] = (counts[c]||0)+1; }
-  let note = "";
-  if (JSON.stringify({map, dist}).length > 230000) {
-    const doms = new Set(domainRows().map(r=>r.d));
+  let note = "", stored = Object.keys(map).length;
+  let gz = null;
+  if (jsonSize({map, dist}) > 230000) {
+    try { gz = await packMap(dist ? {map, dist} : {map}); } catch (e) { console.warn("compress", e); }
+    const all = Object.keys(map).length, doms = new Set(domainRows().map(r=>r.d));
     map = Object.fromEntries(Object.entries(map).filter(([d]) => doms.has(d)));
     if (dist) dist = Object.fromEntries(Object.entries(dist).filter(([d]) => doms.has(d)));
-    note = "Trimmed to Network domains to fit storage";
+    if (gz && jsonSize({map, dist, gz}) > 250000) gz = null;
+    note = gz ? "" : "Trimmed to Network domains to fit storage"; stored = gz ? all : Object.keys(map).length;
   }
   const vid = new Date().toISOString().replace(/[:.]/g,"-") + "-" + Math.random().toString(36).slice(2,6);
-  const meta = {partnerId:src, fileName:pd.fileName, uploadedBy:S.me||null, uploadedAt:new Date().toISOString(), rowCount:pd.rows.length, storedCount:Object.keys(map).length, domainCol:pd.headers[pd.domainIdx]||"", statusCol:mode==="allowlist"?null:(pd.headers[pd.statusIdx]||""), counts, note};
+  const meta = {partnerId:src, fileName:pd.fileName, uploadedBy:S.me||null, uploadedAt:new Date().toISOString(), rowCount:pd.rows.length, storedCount:stored, domainCol:pd.headers[pd.domainIdx]||"", statusCol:mode==="allowlist"?null:(pd.headers[pd.statusIdx]||""), counts, note};
   try {
-    await S.db.doc(`approvals/${src}/maps/${vid}`).set(dist ? {map, dist} : {map});
+    await S.db.doc(`approvals/${src}/maps/${vid}`).set(Object.assign({map}, dist ? {dist} : {}, gz ? {gz} : {}));
     await S.db.doc(`approvals/${src}/versions/${vid}`).set(meta);
     await S.db.doc(`approvals/${src}`).set({activeVersion:vid, updatedAt:meta.uploadedAt});
     S.pending = null; toast(`${pd.fileName} is now the active ${p.name} file`); loadVersions(src);
   } catch (e) { writeErr(e); }
+}
+/* A big file doesn't fit one record (256 KB) as plain text, so it is stored compressed next to the Network-only copy.
+   Mirrors open_map() in pipeline/build_snapshot.py. */
+async function packMap(full){
+  const buf = new Uint8Array(await new Response(new Blob([JSON.stringify(full)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  let s = ""; for (let i = 0; i < buf.length; i += 8192) s += String.fromCharCode(...buf.subarray(i, i + 8192));
+  return btoa(s);
+}
+async function openMap(doc){
+  if (!doc.gz) return doc;
+  try { const b = Uint8Array.from(atob(doc.gz), c => c.charCodeAt(0)); return JSON.parse(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).text()); }
+  catch (e) { console.warn("approval file", e); return doc; }
 }
 async function restoreVersion(pid, vid){
   try { await S.db.doc(`approvals/${pid}`).set({activeVersion:vid, updatedAt:new Date().toISOString()}); toast("Version restored"); loadVersions(pid); } catch (e) { writeErr(e); }
@@ -1575,6 +1665,7 @@ function sourceIssues(){
   const r = S.run, s = r.sources || {}, out = [];
   for (const [k, v] of Object.entries(s)) if (v && v.ok === false) out.push(`${srcName(k)}: ${v.msg || "failed"}`); else if (v && v.stale) out.push(`${srcName(k)}: ${staleText(v)}`);
   for (const p of partners()) if (isUpload(p.approval.mode) && !p.approval.sameAs) { const ap = S.approvals[p.id], m = ap && ap._meta; if (!ap || !ap.activeVersion) out.push(`${p.name}: no approval file`); else if (m && daysAgo(m.uploadedAt) > 14) out.push(`${p.name} file is ${daysAgo(m.uploadedAt)} days old`); }
+  for (const p of partners()) { const w = wrongColumn(p); if (w) out.push(`${p.name}: ${w}`); }
   return out;
 }
 function Freshness(){
@@ -1730,7 +1821,7 @@ function LegacyOverview(){
     return h("div", {key:p.id, className:"ndr-pcard"}, h(E.Card, {title:p.name, style:{boxSizing:"border-box", display:"flex", flexDirection:"column"}},
       h(E.Stack, {direction:"column", gap:300, style:{flex:1}},
         !c.hasConn ? h(E.Alert, {status:"warning"}, "No connection report for this partner in the latest run. Run now to fetch it.") : null,
-        !c.hasAppr ? h(E.Alert, {status:"warning", action:"Open approval sources", onAction:()=>go("approvals")}, "No approval source loaded yet.") : null,
+        !c.hasAppr ? h(E.Alert, {status:"warning", action:"Open approval sources", onAction:()=>go("approvals")}, wrongColumn(p) || "No approval source loaded yet. Approvals show as Not checked.") : null,
         h(E.KeyValueList, {rows, footer:{label:"Partner revenue", value:money(s.rev), tone:"highlight"}}))));
   });
   return h(E.Stack, {direction:"column", gap:500},
@@ -2197,6 +2288,7 @@ function sourceInfo(p, doms){
     if (!ap || !ap.activeVersion) { out.status = "error"; out.label = "No file"; out.tip = "Upload a file to use this partner's approvals"; }
     else if (m) { keys = Object.keys(S.maps[upId(p)] || {}); out.rows = m.rowCount; out.at = m.uploadedAt; const age = daysAgo(m.uploadedAt); if (age > 14) { out.status = "warning"; out.label = `${age} days old`; out.tip = "Upload a fresh file"; } }
   }
+  const wrong = wrongColumn(p); if (wrong) { out.status = "error"; out.label = "Wrong column"; out.tip = wrong; }
   if (keys.length) { out.hit = keys.filter(k => doms.has(k)).length; out.keys = keys.length; out.match = 100 * out.hit / keys.length; }
   return out;
 }
@@ -2303,8 +2395,9 @@ function MappingStep(p, pd){
   const preview = pd.rows.slice(0,5).map((r,i) => ({id:i, d:r[pd.domainIdx], s:r[pd.statusIdx], q:r[pd.reqIdx]}));
   let readsAs = "";
   if (mode === "statuscode") { const {map} = buildStatusCodeMap(pd, p); const c = {}; for (const v of Object.values(map)) { const k = v.split("|")[0]; c[k] = (c[k]||0)+1; } readsAs = `${int(Object.keys(map).length)} domains: ` + Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
-  else if (mode === "upload") { const c = {}; for (const r of pd.rows) { const k = isSkipVal(r[pd.statusIdx], p.approval.values) ? "NS" : canon(r[pd.statusIdx], p.approval.values); c[k] = (c[k]||0)+1; } readsAs = Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
-  else readsAs = `${int(pd.rows.length)} domains on the allowlist`;
+  else if (mode === "upload") { const c = {}, m = uploadMap(p, pd); for (const v of Object.values(m)) { const dv = decodeAppr(v), k = isSkipVal(dv.raw, p.approval.values) ? "NS" : dv.c; c[k] = (c[k]||0)+1; } readsAs = `${int(Object.keys(m).length)} domains: ` + Object.entries(c).map(([k,n]) => `${AP[k][0]} ${int(n)}`).join(" · "); }
+  else readsAs = `${int(Object.keys(uploadMap(p, pd)).length)} domains on the allowlist`;
+  const chk = uploadCheck(p, pd);
   const cols = [{key:"d", label:"Domain"}];
   if (mode !== "allowlist") cols.push({key:"s", label:"Status"});
   if (mode === "statuscode") cols.push({key:"q", label:"Ad requests", numeric:true});
@@ -2312,8 +2405,9 @@ function MappingStep(p, pd){
     h(E.Stack, {direction:"column", gap:300},
       h(E.Stack, {direction:"row", gap:250, wrap:true}, sel("Domain column", "domainIdx"), mode !== "allowlist" ? sel(mode === "statuscode" ? "Status code column" : "Status column", "statusIdx") : null, mode === "statuscode" ? sel("Ad requests column", "reqIdx") : null),
       h(E.Table, {density:"dense", framed:false, stickyFirstColumn:false, rows:preview, columns:cols}),
-      Txt("muted", "Reads as: " + readsAs),
-      h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", size:"sm", onClick:saveUpload}, "Save as active version"), h(E.Button, {variant:"secondary", size:"sm", onClick:()=>{ S.pending = null; render(); }}, "Cancel"))));
+      chk.error ? h(E.Alert, {status:"error"}, chk.error) : Txt("muted", `Reads as: ${readsAs}. ${int(chk.hit)} are in the Network list.`),
+      ...chk.warn.map((w, i) => h(E.Alert, {key:"w"+i, status:"warning"}, w)),
+      h(E.Stack, {direction:"row", gap:250}, h(E.Button, {variant:"primary", size:"sm", disabled:!!chk.error, onClick:saveUpload}, "Save as active version"), h(E.Button, {variant:"secondary", size:"sm", onClick:()=>{ S.pending = null; render(); }}, "Cancel"))));
 }
 
 /* Per-partner status values: which exact values in the approval file mean what. */
@@ -2325,7 +2419,7 @@ function StatusValueFields(p){
     h(E.SettingRow, {key:"vf", label:"Status values in the file", hint:"From the last read. Set the values below to change what they read as.", stacked:true},
       found.length ? h(E.Stack, {direction:"row", gap:250, wrap:true}, found.slice(0, 20).map(x => h(E.Badge, {key:x.raw, status:AP[x.as][1] || "neutral"}, `${x.raw || "(empty)"} · ${int(x.n)} → ${AP[x.as][0]}`)), found.length > 20 ? Txt("muted", `+${found.length - 20} more`) : null)
         : Txt("muted", "Not read yet")),
-    ...VAL_FIELDS.map(([k, label, ph]) => h(E.SettingRow, {key:"v"+k, label, hint: k === "A" ? "Comma separated, exact values, any case. They win over the built-in words (Approved, Live, V, ✓, Yes → Approved; Pending, Submitted, In review → Pending; Failed → Failed; anything else → Rejected)." : null},
+    ...VAL_FIELDS.map(([k, label, ph]) => h(E.SettingRow, {key:"v"+k, label, hint: k === "A" ? "Comma separated, exact values, any case. They win over the built-in words (Approved, Live, V, ✓, Yes → Approved; Pending, Submitted, In review, Under review → Pending; Failed → Failed; anything else → Rejected)." : null},
       h(E.TextField, {placeholder:ph, width:320, value:(S._vd || {})[p.id+"|"+k] ?? (vals[k]||[]).join(", "), onChange:e => { (S._vd || (S._vd = {}))[p.id+"|"+k] = e.target.value; const v = list(e.target.value); const nv = Object.assign({}, p.approval.values || {}); if (v.length) nv[k] = v; else delete nv[k]; p.approval = Object.assign({}, p.approval, {values:nv}); render(); }})))
   ];
 }

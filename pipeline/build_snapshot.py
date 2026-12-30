@@ -26,14 +26,32 @@ OUT_DIR receives: meta.json, part_domains.json, part_conn_<pid>.json,
 part_crawl.json, part_appr_<pid>.json, part_status_<pid>.json, digest.json,
 and linetypes.json (the new config/linetypes doc) when the sheet was read
 """
-import argparse, base64, collections, fnmatch, glob, json, os, re, sys
+import argparse, base64, collections, fnmatch, glob, gzip, json, os, re, sys
+
+
+# Characters that sneak into exported domains: spaces, invisible characters, unreadable bytes, quotes.
+JUNK_ENDS = re.compile("^[\\s\\u0000-\\u001f\\u200b-\\u200f\\u2060\\ufeff\\ufffd\"'`]+|[\\s\\u0000-\\u001f\\u200b-\\u200f\\u2060\\ufeff\\ufffd\"'`]+$")
+# Looks like a domain: at least one dot, and the last part doesn't start with a digit.
+HOST_RE = re.compile(r"^[^\s.@,;]+(\.[^\s.@,;]+)*\.[^\s.@,;\d][^\s.@,;]*$")
 
 
 def norm(x):
-    x = (x or "").strip().lower()
+    """Mirrors norm() in the page."""
+    x = JUNK_ENDS.sub("", str(x or "")).lower()
     x = re.sub(r"^[a-z][a-z0-9+.-]*://", "", x)
     x = x.split("/")[0].split("?")[0].split("#")[0].split(":")[0]
+    x = re.sub(r"^[*.]+|\.+$", "", JUNK_ENDS.sub("", x))
     return x[4:] if x.startswith("www.") else x
+
+
+def bad_map(m):
+    """An approval list whose "domains" are mostly not domains was read from the wrong column. It counts as not read. Mirrors badMap()."""
+    return not m or sum(1 for d in m if HOST_RE.match(d)) < len(m) / 2
+
+
+def open_map(doc):
+    """An uploaded approval file. Big files are stored compressed next to a Network-only copy. Mirrors openMap() in the page."""
+    return json.loads(gzip.decompress(base64.b64decode(doc["gz"]))) if doc.get("gz") else doc
 
 
 def load(p):
@@ -113,15 +131,16 @@ def canon(raw, vals=None):
                 return k
     if not l:
         return "NS"
-    if l.startswith("approv") or l == "live" or l.startswith("ready to go live") or l in ("v", "✓", "✔", "✅", "yes", "y", "ok"):
+    l = re.sub(r"[_\s-]+", " ", l).strip()  # "under_review" reads like "under review"
+    if l.startswith("approved") or l == "approve" or l == "live" or l.startswith("ready to go live") or l in ("v", "✓", "✔", "✅", "yes", "y", "ok"):
         return "A"
     if l in ("x", "✗", "✘", "❌", "no", "n"):
         return "R"
-    if l.startswith(("pend", "sent for approval", "submitted")) or "in review" in l or "under review" in l:
+    if l.startswith(("pend", "sent for approval", "submitted")) or "in review" in l or "under review" in l or l.startswith(("approval pending", "awaiting", "waiting", "in progress")):
         return "P"
     if l.startswith("fail"):
         return "F"
-    if l in ("not submitted", "not_submitted"):
+    if l == "not submitted":
         return "NS"
     return "R"
 
@@ -226,6 +245,8 @@ def compute_status(d, p, crawl, conn, appr_map, dist=None):
     mode = p["approval"]["mode"]
     if mode == "not_required":
         ap = "NR"
+    elif mode != "statuscode" and bad_map(appr_map):
+        ap = "?"  # no readable approval list: unknown, not "Not submitted"
     elif mode == "allowlist":
         ap = "A" if d in appr_map else "NA"
     elif mode == "gsheet_reject":
@@ -259,6 +280,8 @@ def compute_status(d, p, crawl, conn, appr_map, dist=None):
     # Action items (same order and codes as the page's ACTIONS)
     if not active:
         fl = "RNC" if ads_ok and ap_ok else ""
+    elif ap == "?":
+        fl = ""
     elif ap == "RV":
         fl = "RV"
     elif not ap_ok:
@@ -294,6 +317,8 @@ def opportunity(ads, ap, rq, im, net, t, mix=None, rules=None):
     not_sub = ap in ("NS", "NA", "NW")
     rej = ap in ("R", "F")
     if rq <= 0:
+        if im > 0:
+            return ""  # serving, OVP just shows no requests
         if rej:
             return "OP_REJ" if net >= t["rej"] else ""
         if ads_missing and (ap_ok or not_sub):
@@ -308,7 +333,7 @@ def opportunity(ads, ap, rq, im, net, t, mix=None, rules=None):
     # Rejected domains never get an ads.txt action: the line wouldn't help.
     if rq >= t["opt"] and ads_missing and not rej:
         return "OPT_ADS"
-    if rq >= t["opt"] and not ap_ok:
+    if rq >= t["opt"] and not ap_ok and ap != "?":
         return "OPT_APPR"
     if ads_ok and ap_ok and net >= t["hp"]:
         return "OP_HP"
@@ -513,11 +538,13 @@ def main():
             # Partners split by demand type can share one uploaded file (approval.sameAs). Mirrors upId() in the page.
             f = os.path.join(R, f"active_{p['approval'].get('sameAs') or p['id']}.json")
             if os.path.exists(f):
-                doc = unwrap(load(f))
+                doc = open_map(unwrap(load(f)))
                 m = dict(doc.get("map", {}))
                 if mode == "statuscode":
                     dists[p["id"]] = doc.get("dist") or {}
         appr_maps[p["id"]] = m
+        if m and bad_map(m):
+            print(f"WARNING {p['name']}: the approval source has no domains in the chosen column, so its approvals show as Not checked")
 
     # 5b. New domains: Network requests in the last 30 days and none in the 30 days before
     part_newdoms = None
