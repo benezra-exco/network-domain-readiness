@@ -500,7 +500,11 @@ function opportunity(r, t, p){
   if (r.adsOk && apOk && r.net >= t.hp) return "OP_HP";
   return "";
 }
-function quarterEnd(d){ d = d || new Date(); const q = Math.floor(d.getMonth()/3); return new Date(d.getFullYear(), q*3+3, 0, 23, 59, 59).toISOString(); }
+/* When a new ignore ends: the end of the quarter, or of the next one when under two weeks are left. */
+function quarterEnd(d){
+  d = d || new Date(); const end = n => new Date(d.getFullYear(), (Math.floor(d.getMonth()/3) + n)*3 + 3, 0, 23, 59, 59), e = end(0);
+  return (e - d < 14*864e5 ? end(1) : e).toISOString();
+}
 function ignoreActive(x){ return x.status === "active" && (!x.expires || x.expires >= new Date().toISOString()); }
 function ignoreIndex(){
   if (S._ignIdx && S._ignIdx.src === S.ignores) return S._ignIdx.map;
@@ -1474,7 +1478,7 @@ async function gdaAppend(docs){
 }
 async function gdaUpdateStatus(x){
   const v = await gdaCall("get_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!A:A`});
-  const i = ((v && v.values) || []).findIndex(r => r[0] === x.id);
+  const i = ((v && v.values) || []).map(r => r[0]).lastIndexOf(x.id); // ignored again after a restore = a new row, so the last one counts
   if (i < 0) { await gdaAppend([x]); return; }
   await gdaCall("update_values", {spreadsheetId:GDA.sheetId, range:`'${GDA.tab}'!J${i+1}:L${i+1}`, values:[[x.status === "restored" ? "Restored" : "Active", x.updatedByName || "", x.updatedAt || ""]]});
 }
